@@ -80,6 +80,31 @@ class TestInspector(unittest.TestCase):
         self.assertAlmostEqual(f.hub_w / ppm, 22.0, delta=0.2)
         self.assertAlmostEqual(f.total_h / ppm, 62.0, delta=0.2)
 
+    def test_real_lab_part_silhouette(self):
+        """
+        Silhueta REAL da peça de teste do laboratório (3 degraus, deitada,
+        inclinada ~4°, ponta arredondada, degraus "chanfrados" pela
+        perspectiva). Tem que ser medida, e de forma coerente em 2 escalas.
+        """
+        import numpy as np
+        mask = cv2.imread(os.path.join(ROOT, "tests", "dados", "silhueta_peca_laboratorio.png"), 0)
+
+        def frame(scale):
+            m = cv2.resize(mask, None, fx=scale, fy=scale, interpolation=cv2.INTER_LINEAR)
+            a = cv2.GaussianBlur(m, (5, 5), 1.2).astype(np.float32) / 255
+            a = cv2.copyMakeBorder(a, 120, 120, 120, 120, cv2.BORDER_CONSTANT, value=0)
+            bg = np.zeros(a.shape + (3,), np.float32) + (180, 140, 110)
+            img = bg * (1 - a[..., None]) + np.float32([170, 175, 180]) * a[..., None]
+            img += np.random.default_rng(0).normal(0, 3, img.shape)
+            return np.clip(img, 0, 255).astype(np.uint8)
+
+        f1 = self.ins.analyze(frame(1.0), "lateral")
+        f2 = self.ins.analyze(frame(2.0), "lateral")
+        self.assertTrue(f1.found, f1.message)
+        self.assertTrue(f2.found, f2.message)
+        for attr in ("flange_w", "flange_h", "hub_w", "total_h"):
+            self.assertAlmostEqual(getattr(f2, attr) / getattr(f1, attr), 2.0, delta=0.04, msg=attr)
+
     def test_side_rejects_irregular_silhouette(self):
         """Silhueta que não é feita de retângulos (sombra/reflexo): RECUSA."""
         import numpy as np

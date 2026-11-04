@@ -94,8 +94,11 @@ tests/
    - É escolhido o maior objeto que **não toca a borda**.
 2. **Orientação automática**: a peça pode estar **em pé, deitada ou girada em qualquer ângulo**. O retângulo mínimo da silhueta dá o eixo aproximado. As duas orientações possíveis são testadas, e vale aquela em que a parte estreita fica de um lado só da parte larga. Depois vem o ajuste fino do ângulo, degrau por degrau.
 3. **Separação dos retângulos**: as linhas com largura ≥ 90% da maior pertencem à flange. O cubo é **o degrau vizinho, de largura constante**. Se a peça tiver mais degraus, os outros entram só na **altura total** (comprimento total da peça).
-4. **Refinamento sub-pixel**: pico do gradiente com interpolação parabólica. As larguras vêm da mediana por linha. As alturas são medidas entre **retas ajustadas a cada borda**, no eixo da peça, o que as torna imunes a resíduos de inclinação.
-5. **Verificação de qualidade**: se a largura de um degrau variar mais que 3%, ou se aparecer "cubo" dos dois lados, a medida é **RECUSADA**, com a mensagem "Silhueta irregular — verifique iluminação/fundo". Sombra, reflexo ou peça confundida com o fundo **nunca geram um número errado com confiança**.
+4. **Refinamento sub-pixel**: pico do gradiente com interpolação parabólica. As larguras vêm da mediana por linha. Para as alturas, cada borda (face livre, ombro, fim do degrau, ponta) é encontrada **coluna a coluna, caminhando de dentro da peça até a silhueta acabar**. Isso funciona com degrau seco, **chanfrado ou levemente curvo (perspectiva)** e com **ponta arredondada**. A medida é feita entre **retas ajustadas** a essas bordas, no eixo da peça.
+   - O ângulo fino usa as bordas sub-pixel da silhueta, com rejeição de pontos espúrios e 2 iterações.
+   - A rotação é feita num recorte com folga, então a peça nunca é cortada ao girar.
+5. **Verificação de qualidade**: a medida é **RECUSADA** quando a largura de um degrau varia mais que 3% ("Silhueta irregular — verifique iluminação/fundo") ou quando aparecem degraus significativos **dos dois lados** do diâmetro maior. Um chanfro ou arredondamento curto na ponta é tolerado. Sombra, reflexo ou peça confundida com o fundo **nunca geram um número errado com confiança**.
+6. **Regressão com a peça real**: a silhueta da peça de teste do laboratório está em `tests/dados/silhueta_peca_laboratorio.png`. O teste confere se ela é medida e se a medida é coerente em duas escalas.
 
 Testes (imagens sintéticas com ruído): erro ≤ 0,02 mm a 0°, 32°, 90°, 147° e −60°, com 2 ou 3 degraus.
 
@@ -273,6 +276,8 @@ Também:
 - **Calibração (por etapa):** use uma peça-padrão medida com micrômetro, posicionada exatamente onde ficam as peças. Na **lateral**, a referência é a **largura** do retângulo maior (Ø externo da peça-padrão vista de lado). No **topo**, é o **Ø externo**. Refaça a calibração da etapa sempre que a câmera dela for movida.
 
 ---
+
+**Perspectiva**: se a câmera não estiver **perpendicular** ao eixo da peça, a ponta mais próxima aparece maior e os degraus parecem "chanfrados", porque se vê a face do cilindro. O sistema tolera esse efeito, mas ele **erra a medida**. Alinhe a câmera de frente para a peça, na altura do eixo, e o mais longe possível com a peça ainda grande na imagem.
 
 **Escala**: a peça deve ocupar boa parte da imagem. Com a peça ocupando ~300 px (≈4,5 px/mm), cada pixel vale ~0,2 mm. Aproxime a câmera (e reajuste o foco da C270) para chegar a 10 px/mm ou mais.
 

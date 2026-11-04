@@ -278,18 +278,26 @@ class FlangeInspector:
         if background is not None and background.shape == frame_bgr.shape:
             bg = (cv2.GaussianBlur(background, (k, k), 0) if k > 1 else background).astype(np.float32)
         else:
-            A = self._poly_basis(H, W)
-            Ar = A[ring]
-            bg = np.empty_like(col)
+            # gradiente suave: ajustado e avaliado em resolução 8x menor e
+            # ampliado (mesmo resultado, muito mais rápido)
+            hs, ws = max(8, H // 8), max(8, W // 8)
+            small = cv2.resize(col, (ws, hs), interpolation=cv2.INTER_AREA)
+            A = self._poly_basis(hs, ws)
+            rs = self._ring(hs, ws, 1)
+            Ar = A[rs]
+            bgs = np.empty_like(small)
             for ch in range(3):
-                coef, *_ = np.linalg.lstsq(Ar, col[..., ch][ring], rcond=None)
-                bg[..., ch] = A @ coef
+                coef, *_ = np.linalg.lstsq(Ar, small[..., ch][rs], rcond=None)
+                bgs[..., ch] = A @ coef
+            bg = cv2.resize(bgs, (W, H), interpolation=cv2.INTER_LINEAR)
         bg = np.maximum(bg, 1.0)
 
         L = col.sum(axis=2) + 1.0
         Lb = bg.sum(axis=2) + 1.0
-        dist = np.sqrt(((col - bg) ** 2).sum(axis=2))                 # diferença de cor
-        dc = np.sqrt(((col / L[..., None] - bg / Lb[..., None]) ** 2).sum(axis=2))  # tom
+        d = col - bg
+        dist = np.sqrt(np.einsum("ijk,ijk->ij", d, d))                  # diferença de cor
+        dch = col / L[..., None] - bg / Lb[..., None]
+        dc = np.sqrt(np.einsum("ijk,ijk->ij", dch, dch))                # tom
         dc[L < float(p.get("chroma_min_luma", 90))] = 0.0          # tom não confiável no quase-preto
         dc = cv2.GaussianBlur(dc, (9, 9), 0)
         ratio = L / Lb                                               # brilho relativo
@@ -327,7 +335,7 @@ class FlangeInspector:
         # contraste p/ refinamento sub-pixel: a sombra é tratada como fundo
         contrast = dist.copy()
         contrast[shadow & (dist <= t_dist * 3)] = 0.0
-        scale = 255.0 / max(float(np.percentile(contrast, 99.5)), 1.0)
+        scale = 255.0 / max(float(np.percentile(contrast[::4, ::4], 99.5)), 1.0)
         return mask, (contrast * scale).astype(np.float32)
 
     @staticmethod

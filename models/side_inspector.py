@@ -129,7 +129,7 @@ def draw_not_calibrated(img: np.ndarray) -> np.ndarray:
 # Inspetor lateral
 # ---------------------------------------------------------------------------
 class SideInspector:
-    W = 5            # meia-janela (px) para o refinamento de bordas
+    W = 8            # meia-janela (px) para o refinamento de bordas (imagem desfocada)
     FLANGE_RATIO = 0.90
 
     def __init__(self, params: dict, binarize):
@@ -157,27 +157,43 @@ class SideInspector:
         return None, ("Peça fora do campo de visão (tocando a borda)" if touching
                       else "Peça ausente ou muito pequena")
 
-    def _estimate_angle(self, mask: np.ndarray) -> float:
-        """Inclinação residual (graus) pelas bordas paralelas ao eixo vertical."""
-        ys = np.flatnonzero(mask.any(axis=1))
-        if ys.size == 0:
+    @staticmethod
+    def _row_edges(img_f: np.ndarray):
+        """
+        Bordas esquerda/direita SUB-PIXEL de cada linha de uma máscara suave
+        (0..255, girada com interpolação): posição onde ela cruza 50%.
+        (Vetorizado com NumPy.)
+        """
+        inside = img_f > 127.5
+        cnt = inside.sum(axis=1)
+        W = img_f.shape[1]
+        i0 = np.argmax(inside, axis=1)
+        i1 = W - 1 - np.argmax(inside[:, ::-1], axis=1)
+        ok = (cnt >= 3) & (i0 > 0) & (i1 < W - 1)
+        ys = np.flatnonzero(ok)
+        i0, i1 = i0[ok], i1[ok]
+        a0, b0 = img_f[ys, i0 - 1], img_f[ys, i0]
+        a1, b1 = img_f[ys, i1], img_f[ys, i1 + 1]
+        xl = (i0 - 1) + (127.5 - a0) / np.maximum(b0 - a0, 1e-6)
+        xr = i1 + (a1 - 127.5) / np.maximum(a1 - b1, 1e-6)
+        return ys.astype(float), xl, xr
+
+    def _estimate_angle(self, soft: np.ndarray) -> float:
+        """
+        Inclinação residual (graus) do eixo em relação à vertical, pelas
+        bordas SUB-PIXEL paralelas ao eixo. O perfil é dividido em TRECHOS de
+        largura constante (cada degrau) e cada trecho é ajustado à parte, com
+        rejeição de pontos espúrios: um salto de largura entre degraus, cantos
+        e chanfros não "entortam" a reta.
+        """
+        rows, left, right = self._row_edges(soft)
+        if rows.size < 10:
             return 0.0
-        rows = np.arange(ys.min(), ys.max() + 1)
-        left = np.full(rows.size, np.nan)
-        right = np.full(rows.size, np.nan)
-        for k, y in enumerate(rows):
-            r = np.flatnonzero(mask[y])
-            if r.size:
-                left[k], right[k] = r[0], r[-1]
         width = right - left
-        # Divide o perfil em TRECHOS de largura constante (cada degrau da peça)
-        # e ajusta a inclinação das bordas de cada trecho separadamente: um
-        # salto de largura entre degraus não "entorta" a reta.
         slopes, weights = [], []
         start = 0
-        valid = ~np.isnan(width)
         for k in range(1, rows.size + 1):
-            end_run = (k == rows.size or not valid[k] or not valid[start] or
+            end_run = (k == rows.size or rows[k] != rows[k - 1] + 1 or
                        abs(width[k] - width[start]) > max(0.04 * width[start], 3.0))
             if not end_run:
                 continue
@@ -185,12 +201,18 @@ class SideInspector:
             start = k
             if b - a < 10:
                 continue
-            m = max(1, (b - a) // 5)          # foge dos cantos/chanfros
+            m = max(2, (b - a) // 5)          # foge dos cantos/chanfros
             yy = rows[a + m:b - m + 1]
             if yy.size < 5:
                 continue
             for edge in (left, right):
-                slopes.append(np.polyfit(yy, edge[a + m:b - m + 1], 1)[0])
+                ee = edge[a + m:b - m + 1]
+                sl, ic = np.polyfit(yy, ee, 1)
+                res = ee - (sl * yy + ic)          # rejeita pontos espúrios e reajusta
+                keep = np.abs(res) <= 2.5 * (np.median(np.abs(res)) * 1.4826 + 0.05)
+                if keep.sum() >= 5:
+                    sl = np.polyfit(yy[keep], ee[keep], 1)[0]
+                slopes.append(sl)
                 weights.append(yy.size)
         if not slopes:
             return 0.0
@@ -200,13 +222,21 @@ class SideInspector:
         cnt, msg = self._pick(mask)
         if cnt is None:
             return SideFeatures(message=msg)
-        solid = np.zeros_like(mask)
-        cv2.drawContours(solid, [cnt], -1, 255, -1)
+        # Recorte em volta da peça (mais rápido e permite girar sem cortar)
+        H0, W0 = mask.shape[:2]
+        bx, by, bw, bh = cv2.boundingRect(cnt)
+        mg = 30
+        x0, y0 = max(0, bx - mg), max(0, by - mg)
+        x1, y1 = min(W0, bx + bw + mg), min(H0, by + bh + mg)
+        solid = np.zeros((y1 - y0, x1 - x0), np.uint8)
+        cv2.drawContours(solid, [cnt - np.array([x0, y0])], -1, 255, -1)
+        con = contrast[y0:y1, x0:x1]
         (cx, cy), _, rect_ang = cv2.minAreaRect(cnt)
-        center = (float(cx), float(cy))
+        center = (float(cx - x0), float(cy - y0))
+        offset = (x0, y0)
 
         # Testa as 2 orientações do eixo (cada lado do retângulo mínimo)
-        results = [self._measure_oriented(solid, contrast, center, base)
+        results = [self._measure_oriented(solid, con, center, base, offset)
                    for base in (rect_ang, rect_ang + 90.0)]
         ok = [f for f in results if f.found]
         if ok:
@@ -215,20 +245,41 @@ class SideInspector:
         bad = [f for f in results if f.score < 1e8] or results
         return min(bad, key=lambda f: f.score)
 
-    def _measure_oriented(self, solid, contrast, center, base_angle) -> SideFeatures:
-        """Gira a imagem para o eixo candidato ficar VERTICAL e mede."""
+    @staticmethod
+    def _rot_matrix(center, angle, size):
+        """Rotação em torno de ``center`` levando-o ao centro de um quadro
+        quadrado ``size`` x ``size`` (grande o bastante: nada é cortado)."""
+        M = cv2.getRotationMatrix2D(center, angle, 1.0)
+        M[0, 2] += size / 2.0 - center[0]
+        M[1, 2] += size / 2.0 - center[1]
+        return M
+
+    def _measure_oriented(self, solid, contrast, center, base_angle, offset=(0, 0)) -> SideFeatures:
+        """Gira o recorte para o eixo candidato ficar VERTICAL e mede."""
         f = SideFeatures()
-        H, W = solid.shape[:2]
-        m0 = cv2.getRotationMatrix2D(center, base_angle, 1.0)
-        rot = cv2.warpAffine(solid, m0, (W, H), flags=cv2.INTER_NEAREST)
-        fine = self._estimate_angle(rot)
-        total = base_angle - fine
-        M = cv2.getRotationMatrix2D(center, total, 1.0)
+        h0, w0 = solid.shape[:2]
+        size = int(np.ceil(np.hypot(h0, w0))) + 4
+        H = W = size
+        # máscara suavizada: girada com interpolação, as bordas ficam sub-pixel
+        soft_src = cv2.GaussianBlur(solid, (3, 3), 0.7).astype(np.float32)
+        total = base_angle
+        for _ in range(2):            # 2 iterações: mede o resíduo após corrigir
+            m0 = self._rot_matrix(center, total, size)
+            rot = cv2.warpAffine(soft_src, m0, (W, H), flags=cv2.INTER_LINEAR)
+            fine = self._estimate_angle(rot)
+            total -= fine
+            if abs(fine) < 0.02:
+                break
+        M = self._rot_matrix(center, total, size)
         solid_r = cv2.warpAffine(solid, M, (W, H), flags=cv2.INTER_NEAREST)
         g = cv2.warpAffine(contrast.astype(np.float32), M, (W, H), flags=cv2.INTER_LINEAR,
-                           borderMode=cv2.BORDER_REPLICATE)
-        f.angle_deg, f.center = float(((total + 90) % 180) - 90), center
-        f.m_inv = cv2.invertAffineTransform(M)
+                           borderMode=cv2.BORDER_CONSTANT, borderValue=0)
+        f.angle_deg = float(((total + 90) % 180) - 90)
+        f.center = (center[0] + offset[0], center[1] + offset[1])
+        m_inv = cv2.invertAffineTransform(M)
+        m_inv[0, 2] += offset[0]           # recorte -> imagem original
+        m_inv[1, 2] += offset[1]
+        f.m_inv = m_inv
 
         # ---- largura por linha -> flange x cubo
         ys = np.flatnonzero(solid_r.any(axis=1))
@@ -240,13 +291,11 @@ class SideInspector:
             f.message = "Peça fora do campo de visão (tocando a borda)"
             return f
         rows = np.arange(y_top, y_bot + 1)
-        left = np.zeros(rows.size)
-        right = np.zeros(rows.size)
-        for k, yy in enumerate(rows):
-            r = np.flatnonzero(solid_r[yy])
-            if r.size:
-                left[k], right[k] = r[0], r[-1]
-        width = right - left + 1
+        band = solid_r[y_top:y_bot + 1] > 0
+        has = band.any(axis=1)
+        left = np.where(has, np.argmax(band, axis=1), 0).astype(float)
+        right = np.where(has, W - 1 - np.argmax(band[:, ::-1], axis=1), 0).astype(float)
+        width = np.where(has, right - left + 1, 0)
         wmax = np.percentile(width, 95)
         is_flange = width >= self.FLANGE_RATIO * wmax
         fa, fb = _longest_run(is_flange)
@@ -270,17 +319,24 @@ class SideInspector:
         if len(seq) < 6:
             f.message = "Não foi possível separar os 2 retângulos (cubo não encontrado)"
             return f
-        ref = float(np.median([width[k] for k in seq[2:8]]))
+        # largura de referência do degrau: mediana de um trecho longo (as poucas
+        # linhas de transição junto ao ombro não a contaminam)
+        ref = float(np.median([width[k] for k in seq[:max(8, len(seq) // 3)]]))
         tol_w = max(0.06 * ref, 3.0)
         run, misses = [], 0
         for k in seq:
-            if abs(width[k] - ref) <= tol_w or len(run) < 2:
+            if abs(width[k] - ref) <= tol_w:
                 run.append(k)
                 misses = 0
+            elif not run:
+                continue              # ainda na transição junto ao ombro: pula
             else:
                 misses += 1
                 if misses > 2:        # tolera 2 linhas ruins (reflexo/rebarba)
                     break
+        if not run:
+            f.message = "Não foi possível separar os 2 retângulos (cubo não encontrado)"
+            return f
         ha, hb = min(run), max(run)
         if hb - ha < 3:
             f.message = "Não foi possível separar os 2 retângulos (cubo não encontrado)"
@@ -314,30 +370,46 @@ class SideInspector:
         f.misalignment = abs((hxl + hxr) / 2 - (fxl + fxr) / 2)
 
         # ---- alturas sub-pixel (por coluna)
-        y_f_far = rows[fa] if not f.hub_on_top else rows[fb]      # face livre da flange
+        # face livre da flange = EXTREMIDADE da silhueta desse lado (se a ponta
+        # for chanfrada/arredondada, ela fica além do trecho de largura máxima)
+        y_f_far = rows[-1] if f.hub_on_top else rows[0]
         y_shoulder = rows[fb] if not f.hub_on_top else rows[fa]   # ombro flange/cubo
         y_h_far = rows[ha] if f.hub_on_top else rows[hb]          # topo livre do cubo
 
-        def vertical_edges(cols, y_approx, outward):
+        def vertical_edges(cols, y_approx, outward, y_start=None, max_dev=None):
             """
-            Borda horizontal perto de ``y_approx``, só nas colunas onde ela
-            EXISTE: peça de um lado (4 px para dentro) e fundo do outro
-            (4 px para fora, no sentido ``outward`` = +1 para baixo / -1 para cima).
+            Borda horizontal de um degrau, coluna a coluna: a partir de um
+            ponto DENTRO da peça (``y_start``), caminha no sentido ``outward``
+            (+1 para baixo / -1 para cima) até a silhueta ACABAR; ali refina a
+            borda sub-pixel. Funciona com degrau seco, chanfrado ou levemente
+            curvo (perspectiva). Só aceita saídas a até ``max_dev`` px de
+            ``y_approx`` (descarta colunas que atravessam outro degrau).
             """
             out = []
-            yi = int(round(y_approx))
-            y_in, y_out = yi - 4 * outward, yi + 4 * outward
-            if not (0 <= y_in < H and 0 <= y_out < H):
-                return np.array(out)
+            cols = np.asarray(cols)
+            if cols.size > 150:            # faixas largas: ~150 colunas bastam
+                cols = cols[::cols.size // 150]
+            ys0 = int(round(y_start if y_start is not None else y_approx - 6 * outward))
+            dev = max_dev if max_dev is not None else 25
             for c in cols:
                 c = int(round(c))
-                if not (3 <= c < W - 3) or solid_r[y_in, c] == 0:
+                if not (3 <= c < W - 3) or not (0 <= ys0 < H) or solid_r[ys0, c] == 0:
                     continue
-                if solid_r[y_out, c - 3:c + 4].any():   # folga: longe de cantos/degraus
+                col_c = solid_r[ys0::outward, c] if outward > 0 else solid_r[ys0::-1, c]
+                zero = np.flatnonzero(col_c == 0)
+                if zero.size == 0:
                     continue
+                y = ys0 + (int(zero[0]) - 1) * outward     # último pixel da peça
+                yb = y + 0.5 * outward                 # transição peça -> fundo
+                if abs(yb - y_approx) > dev:
+                    continue
+                y_chk = int(y + 4 * outward)           # além da borda: tem que ser fundo
+                if not (0 <= y_chk < H) or solid_r[y_chk, c - 1:c + 2].any():
+                    continue
+                yi = int(round(yb))
                 a0 = max(0, yi - self.W)
                 e = _subpixel_edge(g[a0:yi + self.W + 1, c], a0)
-                if e is not None:
+                if e is not None and abs(e - yb) <= self.W:
                     out.append((c, e))
             return np.array(out).reshape(-1, 2)
 
@@ -361,17 +433,28 @@ class SideInspector:
             return float(a * x + b)
 
         down = 1 if f.hub_on_top else -1       # sentido "para fora" da face livre da flange
-        flange_cols = np.linspace(fxl + 0.05 * (fxr - fxl), fxr - 0.05 * (fxr - fxl), 40)
-        hub_cols = np.linspace(hxl + 0.05 * (hxr - hxl), hxr - 0.05 * (hxr - hxl), 40)
-        e_far = vertical_edges(flange_cols, y_f_far, down)     # face livre da flange
-        e_sh = vertical_edges(flange_cols, y_shoulder, -down)  # ombro (só fora do cubo)
-        e_hub = vertical_edges(hub_cols, y_h_far, -down)       # fim do cubo
+        # uma coluna por pixel: degraus estreitos ainda têm pontos suficientes
+        flange_cols = np.arange(np.ceil(fxl + 3), np.floor(fxr - 3) + 1)
+        hub_cols = np.arange(np.ceil(hxl + 3), np.floor(hxr - 3) + 1)
+        far_cols = np.arange(np.ceil(fxl + 0.25 * (fxr - fxl)), np.floor(fxr - 0.25 * (fxr - fxl)) + 1)
+        y_mid_f = (rows[fa] + rows[fb]) / 2.0               # linha no meio da flange
+        y_mid_h = (rows[ha] + rows[hb]) / 2.0               # linha no meio do cubo
+        flange_len = rows[fb] - rows[fa]
+        hub_len = max(rows[hb] - rows[ha], 1)
+        e_far = vertical_edges(far_cols, y_f_far, down, y_mid_f,
+                               max_dev=0.5 * flange_len + 25)    # face livre (colunas centrais)
+        # ombro: só colunas FORA do cubo (dentro dele a silhueta continua)
+        gap_cols = flange_cols[(flange_cols < hxl - 4) | (flange_cols > hxr + 4)]
+        e_sh = vertical_edges(gap_cols, y_shoulder, -down, y_mid_f,
+                              max_dev=max(10, min(0.35 * flange_len, 0.5 * hub_len)))
+        e_hub = vertical_edges(hub_cols, y_h_far, -down, y_mid_h,
+                               max_dev=max(15, 0.6 * hub_len))     # fim do cubo
         # extremidade da peça do lado do cubo (pode haver outros degraus)
         k_end = 0 if f.hub_on_top else rows.size - 1
         k_in = min(max(k_end + (3 if f.hub_on_top else -3), 0), rows.size - 1)
         el, er = left[k_in], right[k_in]
-        e_end = vertical_edges(np.linspace(el + 0.1 * (er - el), er - 0.1 * (er - el), 20),
-                               rows[k_end], -down)
+        e_end = vertical_edges(np.arange(np.ceil(el + 0.1 * (er - el)), np.floor(er - 0.1 * (er - el)) + 1),
+                               rows[k_end], -down, rows[k_in] + 3 * down, max_dev=30)
         if min(len(e_far), len(e_sh), len(e_hub)) < 3:
             f.message = "Bordas sem contraste suficiente (topo/base)"
             return f
@@ -393,15 +476,22 @@ class SideInspector:
         # larguras devem ser constantes.
         one_sided = min(n_above, n_below) / max(n_above, n_below, 1)
         f.score = 10.0 * one_sided + cv_f + cv_h
+        # um chanfro/arredondamento na face livre gera poucas linhas estreitas
+        # "do outro lado": só conta como 2º cubo se for um trecho significativo
+        two_hubs = one_sided > 0.25 and min(n_above, n_below) > 0.15 * (fb - fa + 1)
         # ---- VERIFICAÇÃO DE QUALIDADE: numa peça torneada as bordas são retas
         # e a largura de cada degrau é constante. Silhueta irregular = imagem
         # ruim (sombra, reflexo, peça confundida com o fundo) -> RECUSA a
         # medida em vez de devolver um número errado com "confiança".
         max_cv = float(self.params.get("side_max_width_variation", 0.03))
-        if cv_f > max_cv or cv_h > max_cv or one_sided > 0.10:
+        if cv_f > max_cv or cv_h > max_cv:
             f.message = ("Silhueta irregular — verifique iluminação/fundo (use 'Ver máscara'). "
                          f"Variação de largura: flange {cv_f * 100:.1f}%, cubo {cv_h * 100:.1f}% "
                          f"(máx {max_cv * 100:.0f}%)")
+            return f
+        if two_hubs:
+            f.message = ("Silhueta não tem a forma esperada (degraus dos dois lados do diâmetro "
+                         "maior) — verifique a máscara com 'Ver máscara'")
             return f
         f.found, f.message = True, "OK"
         return f
