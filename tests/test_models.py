@@ -114,6 +114,38 @@ class TestInspector(unittest.TestCase):
         self.assertIn("largura_flange", c.data["tolerances"]["torno"])
 
 
+class TestStabilizer(unittest.TestCase):
+    """Os números do vídeo ao vivo não podem 'dançar' com o ruído da webcam."""
+
+    @classmethod
+    def setUpClass(cls):
+        import numpy as np
+        import gerar_imagens_teste as g
+        from models import LiveStabilizer
+        cls.np, cls.g, cls.LS = np, g, LiveStabilizer
+        cls.ins = FlangeInspector(ConfigModel(os.path.join(tempfile.mkdtemp(), "c.json"))
+                                  .section("processing"))
+
+    def noisy(self, seed, **kw):
+        np = self.np
+        img = self.g._draw_side(PPM, noise=6.0, seed=seed, **kw)
+        r = np.random.default_rng(seed)
+        m = np.float32([[1, 0, r.uniform(-0.3, 0.3)], [0, 1, r.uniform(-0.3, 0.3)]])
+        img = cv2.warpAffine(img, m, (img.shape[1], img.shape[0]), borderMode=cv2.BORDER_REPLICATE)
+        return np.clip(img * r.uniform(0.85, 1.15), 0, 255).astype(np.uint8)
+
+    def test_numbers_stay_fixed_and_follow_part_change(self):
+        st = self.LS(FlangeInspector.median_features, 15, 0.02)
+        shown = []
+        for i in range(40):
+            f = self.ins.analyze(self.noisy(i), "lateral")
+            shown.append(round(st.update(f, PPM).hub_w / PPM, 2))
+        self.assertEqual(len(set(shown[15:])), 1, f"valor mudou: {set(shown[15:])}")
+        # peça trocada (cubo 31 mm): a tela acompanha em 1 quadro
+        f = self.ins.analyze(self.noisy(99, hub_w=31.0), "lateral")
+        self.assertAlmostEqual(st.update(f, PPM).hub_w / PPM, 31.0, delta=0.05)
+
+
 class TestFlow(unittest.TestCase):
     def setUp(self):
         self.f = InspectionFlowModel(restart_after_torno_reject=True)

@@ -88,7 +88,10 @@ DEFAULT_CONFIG = {
         "min_part_area_px": 20000,        # área mínima da silhueta da peça
         "min_hole_area_px": 40,           # área mínima para considerar um furo
         "min_hole_circularity": 0.65,     # 1.0 = círculo perfeito
-        "frames_per_inspection": 7,       # mediana de N quadros por inspeção
+        "frames_per_inspection": 15,      # mediana de N quadros por inspeção
+        # Estabilização dos números do VÍDEO AO VIVO
+        "live_window": 15,                # mediana móvel dos últimos N quadros
+        "live_deadband_mm": 0.02,         # o número só muda se variar mais que isso
         "caliper_min_gradient": 12.0,     # gradiente mínimo para aceitar a borda do cubo
         "live_overlay": True,             # desenha as medições no vídeo ao vivo
         "inspection_timeout_s": 10.0,

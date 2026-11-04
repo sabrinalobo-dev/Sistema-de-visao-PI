@@ -7,6 +7,7 @@ Camada MODEL: regras de negócio e dados. Não importa nada de Qt/PySide6.
 - measurement_model     -> calibração, conversão p/ mm e tolerâncias
 - inspection_flow_model -> máquina de estados do fluxo com o robô/CLP
 - history_model         -> registro CSV + imagens
+- stabilizer            -> estabiliza os números do vídeo ao vivo
 """
 from .config_model import ConfigModel, CHARACTERISTICS, STAGES, STAGE_VIEW, REGISTER_ORDER
 from .flange_inspector import FlangeInspector, FlangeFeatures, Circle
@@ -15,6 +16,7 @@ from .measurement_model import MeasurementModel, InspectionResult, Characteristi
 from .inspection_flow_model import (InspectionFlowModel, FlowState, STATE_TEXT,
                                     FLOW_STEPS, INPUT_NAMES, INPUT_TEXT, OUTPUT_NAMES)
 from .history_model import HistoryModel
+from .stabilizer import LiveStabilizer
 
 __all__ = [
     "ConfigModel", "CHARACTERISTICS", "STAGES", "STAGE_VIEW", "REGISTER_ORDER",
@@ -23,5 +25,5 @@ __all__ = [
     "MeasurementModel", "InspectionResult", "CharacteristicResult",
     "InspectionFlowModel", "FlowState", "STATE_TEXT", "FLOW_STEPS",
     "INPUT_NAMES", "INPUT_TEXT", "OUTPUT_NAMES",
-    "HistoryModel",
+    "HistoryModel", "LiveStabilizer",
 ]

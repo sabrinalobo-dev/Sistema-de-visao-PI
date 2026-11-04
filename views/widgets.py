@@ -1,6 +1,6 @@
 """Widgets reutilizáveis da IHM (somente apresentação)."""
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QSizePolicy, QVBoxLayout, QWidget
 
 # Paleta
 BG = "#15181d"
@@ -59,6 +59,10 @@ class Led(QWidget):
         lay.addWidget(self.dot)
         lay.addWidget(self.lbl, 1)
         self.setStyleSheet("background: transparent;")
+        self.lbl.ensurePolished()
+        # altura mínima pela fonte real: nunca sobrepõe com zoom do Windows
+        self.setMinimumHeight(self.lbl.fontMetrics().height() + 8)
+        self.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
         self.set_on(False)
 
     def set_on(self, on: bool) -> None:
@@ -97,13 +101,14 @@ class ResultBanner(QFrame):
         self.sub.setWordWrap(True)
         lay.addWidget(self.title)
         lay.addWidget(self.sub)
-        self.setMinimumHeight(110)
+        self.setMinimumHeight(96)
+        self.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Minimum)
         self.set_result("aguardando", "AGUARDANDO", "")
 
     def set_result(self, kind: str, title: str, subtitle: str = "") -> None:
         bg, fg = self.STYLES.get(kind, self.STYLES["aguardando"])
         self.setStyleSheet(f"QFrame {{ background: {bg}; border-radius: 8px; }}")
-        self.title.setStyleSheet(f"background: transparent; color: {fg}; font-size: 30px; font-weight: 800;")
+        self.title.setStyleSheet(f"background: transparent; color: {fg}; font-size: 28px; font-weight: 800;")
         self.sub.setStyleSheet(f"background: transparent; color: {fg}; font-size: 13px;")
         self.title.setText(title)
         self.sub.setText(subtitle)

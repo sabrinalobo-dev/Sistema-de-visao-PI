@@ -24,7 +24,7 @@ from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QColor, QImage, QPixmap
 from PySide6.QtWidgets import (
     QAbstractItemView, QComboBox, QGridLayout, QGroupBox, QHBoxLayout, QHeaderView,
-    QInputDialog, QLabel, QLineEdit, QMainWindow, QMessageBox, QScrollArea, QStatusBar, QPlainTextEdit, QPushButton, QSizePolicy, QSplitter,
+    QFrame, QInputDialog, QLabel, QLineEdit, QMainWindow, QMessageBox, QScrollArea, QStatusBar, QPlainTextEdit, QPushButton, QSizePolicy, QSplitter,
     QTableWidget, QTableWidgetItem, QTabWidget, QVBoxLayout, QWidget,
 )
 
@@ -196,79 +196,102 @@ class MainView(QMainWindow):
         vsplit.addWidget(bottom)
         vsplit.setStretchFactor(0, 3)
         vsplit.setStretchFactor(1, 2)
-        vsplit.setSizes([440, 320])
+        vsplit.setSizes([420, 360])
         v.addWidget(vsplit)
         return w
 
+    @staticmethod
+    def _line(text: str, style: str = "") -> QLabel:
+        """
+        Linha de texto com ALTURA MÍNIMA garantida (calculada pela fonte real,
+        inclusive com zoom de 125%/150% do Windows). Sem isso, quando falta
+        espaço o Qt espreme as linhas umas sobre as outras.
+        """
+        lbl = QLabel(text)
+        lbl.setStyleSheet("background: transparent;" + style)
+        lbl.ensurePolished()
+        lbl.setMinimumHeight(lbl.fontMetrics().height() + 8)
+        lbl.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
+        return lbl
+
+    @staticmethod
+    def _scroll_page(inner: QWidget) -> QScrollArea:
+        """Coloca a página numa área com rolagem (aparece só se faltar espaço)."""
+        sc = QScrollArea()
+        sc.setWidgetResizable(True)
+        sc.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        sc.setFrameShape(QFrame.NoFrame)
+        sc.setWidget(inner)
+        return sc
+
     def _build_right(self, input_labels, output_labels, flow_steps):
-        # Painel com rolagem: em telas pequenas (notebook) nada fica escondido
-        # O painel de RESULTADO fica fixo no topo; o restante tem rolagem.
+        # Resultado FIXO no topo + abas "Fluxo" e "Sinais Modbus" abaixo.
         outer = QWidget()
-        outer.setMinimumWidth(350)
-        outer.setMaximumWidth(460)
+        outer.setMinimumWidth(380)
+        outer.setMaximumWidth(480)
         ov = QVBoxLayout(outer)
         ov.setContentsMargins(0, 0, 0, 0)
+        ov.setSpacing(6)
         self.banner = ResultBanner()
         ov.addWidget(self.banner)
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
-        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        ov.addWidget(scroll, 1)
-        w = QWidget()
-        scroll.setWidget(w)
-        v = QVBoxLayout(w)
-        v.setContentsMargins(0, 0, 4, 0)
 
-        g_flow = QGroupBox("Fluxo de inspeção")
-        gf = QVBoxLayout(g_flow)
-        self.lbl_state = QLabel("—")
-        self.lbl_state.setWordWrap(True)
-        self.lbl_state.setStyleSheet("font-weight: 700; font-size: 14px; background: transparent;")
-        gf.addWidget(self.lbl_state)
+        self.right_tabs = QTabWidget()
+        ov.addWidget(self.right_tabs, 1)
+
+        # ---------------- aba FLUXO (passos + contadores + simulação)
+        page = QWidget()
+        v = QVBoxLayout(page)
+        v.setContentsMargins(8, 8, 8, 8)
+        v.setSpacing(2)
+        self.lbl_state = self._line("—", "font-weight: 700; font-size: 14px;")
+        v.addWidget(self.lbl_state)
+        v.addSpacing(4)
         for text in flow_steps:
-            lbl = QLabel(text)
-            lbl.setWordWrap(True)
-            gf.addWidget(lbl)
+            lbl = self._line(text)
+            v.addWidget(lbl)
             self._step_labels.append((text, lbl))
-        self.lbl_counters = QLabel("")
-        self.lbl_counters.setStyleSheet(f"color: {MUTED}; background: transparent; padding-top: 6px;")
-        gf.addWidget(self.lbl_counters)
-        v.addWidget(g_flow)
-
-        g_io = QGroupBox("Sinais Modbus")
-        grid = QGridLayout(g_io)
-        hin, hout = QLabel("Entradas (CLP → PC)"), QLabel("Saídas (PC → CLP)")
-        for hl in (hin, hout):
-            hl.setStyleSheet(f"color: {MUTED}; background: transparent; font-weight: 600;")
-        grid.addWidget(hin, 0, 0)
-        grid.addWidget(hout, 0, 1)
-        for i, (name, text) in enumerate(input_labels.items(), start=1):
-            led = Led(text, INFO)
-            self._in_leds[name] = led
-            grid.addWidget(led, i, 0)
-        colors = {"aprovado": OK, "reprovado": NOK, "erro": NOK, "ocupado": WARN}
-        for i, (name, text) in enumerate(output_labels.items(), start=1):
-            led = Led(text, colors.get(name, OK))
-            self._out_leds[name] = led
-            grid.addWidget(led, i, 1)
-        v.addWidget(g_io)
+        self.lbl_counters = self._line("", f"color: {MUTED};")
+        v.addSpacing(4)
+        v.addWidget(self.lbl_counters)
 
         self.g_sim = QGroupBox("Simulação do CLP (modo teste)")
         gs = QGridLayout(self.g_sim)
+        gs.setVerticalSpacing(6)
         sims = [("Peça do torno", "inspecao_torno"), ("Peça removida", "peca_removida"),
                 ("Peça da fresa", "inspecao_fresa"), ("Reset", "reset_falha")]
         for i, (text, name) in enumerate(sims):
             b = QPushButton(text)
             b.setObjectName("sim")
+            b.setMinimumHeight(b.fontMetrics().height() + 16)
             b.clicked.connect(lambda _=False, n=name: self.simulate_signal.emit(n))
             self._sim_buttons[name] = b
             gs.addWidget(b, i // 2, i % 2)
-        self.lbl_sim_hint = QLabel("")
-        self.lbl_sim_hint.setWordWrap(True)
-        self.lbl_sim_hint.setStyleSheet(f"color: {MUTED}; background: transparent;")
+        self.lbl_sim_hint = self._line("", f"color: {MUTED};")
         gs.addWidget(self.lbl_sim_hint, 2, 0, 1, 2)
+        v.addSpacing(8)
         v.addWidget(self.g_sim)
         v.addStretch(1)
+        self.right_tabs.addTab(self._scroll_page(page), "Fluxo")
+
+        # ---------------- aba SINAIS MODBUS
+        page_io = QWidget()
+        vio = QVBoxLayout(page_io)
+        vio.setContentsMargins(8, 8, 8, 8)
+        vio.setSpacing(2)
+        vio.addWidget(self._line("Entradas (CLP → PC)", f"color: {MUTED}; font-weight: 600;"))
+        for name, text in input_labels.items():
+            led = Led(text, INFO)
+            self._in_leds[name] = led
+            vio.addWidget(led)
+        vio.addSpacing(10)
+        vio.addWidget(self._line("Saídas (PC → CLP)", f"color: {MUTED}; font-weight: 600;"))
+        colors = {"aprovado": OK, "reprovado": NOK, "erro": NOK, "ocupado": WARN}
+        for name, text in output_labels.items():
+            led = Led(text, colors.get(name, OK))
+            self._out_leds[name] = led
+            vio.addWidget(led)
+        vio.addStretch(1)
+        self.right_tabs.addTab(self._scroll_page(page_io), "Sinais Modbus")
         return outer
 
     # ================================================================ API

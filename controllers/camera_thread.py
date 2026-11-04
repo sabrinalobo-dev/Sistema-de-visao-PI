@@ -24,6 +24,7 @@ from PySide6.QtGui import QImage
 
 from models.config_model import STAGE_VIEW
 from models.flange_inspector import FlangeInspector
+from models.stabilizer import LiveStabilizer
 
 IMAGE_EXT = (".png", ".jpg", ".jpeg", ".bmp", ".tif", ".tiff")
 
@@ -51,6 +52,11 @@ class CameraThread(QThread):
         self.cam_cfg = dict(cam_cfg)
         self.inspector = FlangeInspector(proc_cfg)
         self.live_overlay = bool(proc_cfg.get("live_overlay", True))
+        # Números do vídeo ao vivo: mediana móvel + zona morta (não "dançam")
+        self.stabilizer = LiveStabilizer(FlangeInspector.median_features,
+                                         int(proc_cfg.get("live_window", 15)),
+                                         float(proc_cfg.get("live_deadband_mm", 0.02)))
+        self._open_driver_dialog = False
         self.ppm = {}                 # escala por etapa {"torno": px/mm, ...}
         self.live_stage = "torno"
         self._running = True
@@ -68,7 +74,14 @@ class CameraThread(QThread):
         self.ppm = dict(ppm_by_stage)
 
     def set_live_stage(self, stage: str) -> None:
+        if stage != self.live_stage:
+            self.stabilizer.reset()
         self.live_stage = stage
+
+    def open_driver_settings(self) -> None:
+        """Abre a janela de ajustes do DRIVER da câmera (DirectShow/Windows):
+        exposição manual, anti-flicker 60 Hz, balanço de branco..."""
+        self._open_driver_dialog = True
 
     def last_frame(self):
         with self._lock:
@@ -159,6 +172,11 @@ class CameraThread(QThread):
                     self.status_changed.emit(True, desc)
                 fails = 0
 
+            if self._open_driver_dialog:
+                self._open_driver_dialog = False
+                if cap is not None and not cap.set(cv2.CAP_PROP_SETTINGS, 1):
+                    self.status_changed.emit(True, desc + " — ajustes do driver indisponíveis "
+                                             "(use o backend 'dshow' no Windows)")
             with self._lock:
                 self._last_frame = frame
                 if current_req is None and self._requests:
@@ -179,8 +197,10 @@ class CameraThread(QThread):
             show = frame
             if self.live_overlay and current_req is None and frame_count % 2 == 0:
                 st = self.live_stage
+                ppm = self.ppm.get(st, 0.0)
                 feats = self.inspector.analyze(frame, STAGE_VIEW.get(st, "superior"))
-                show = FlangeInspector.draw_overlay(frame, feats, st, self.ppm.get(st, 0.0))
+                feats = self.stabilizer.update(feats, ppm)
+                show = FlangeInspector.draw_overlay(frame, feats, st, ppm)
                 self._last_overlay = show
             elif self.live_overlay and self._last_overlay is not None:
                 show = self._last_overlay

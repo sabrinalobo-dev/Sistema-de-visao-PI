@@ -428,6 +428,8 @@ class MainController:
                 return
         dlg = SettingsDialog(copy.deepcopy(self.config.data), CHARACTERISTICS, STAGES, self.view)
         dlg.scan_cameras_requested.connect(lambda: self._scan_cameras(dlg))
+        dlg.driver_settings_requested.connect(
+            lambda: self.camera.open_driver_settings() if self.camera else None)
         if dlg.exec():
             self._apply_settings(dlg.get_config())
 

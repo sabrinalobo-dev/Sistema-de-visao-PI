@@ -36,6 +36,7 @@ models/      (sem Qt — Python puro, testável isoladamente)
   measurement_model.py       -> calibração px/mm POR ETAPA, conversão, tolerâncias
   inspection_flow_model.py   -> MÁQUINA DE ESTADOS do fluxo com o robô
   history_model.py           -> registro CSV + imagens
+  stabilizer.py              -> estabiliza os números do vídeo ao vivo
 views/       (somente interface: emite sinais e exibe dados)
   main_view.py               -> IHM principal
   settings_dialog.py         -> diálogo de configurações (abas)
@@ -108,7 +109,7 @@ tests/
 3. **Hexágono**: a imagem é desenrolada em coordenadas polares (`cv2.warpPolar`). A busca é feita em **duas passadas**: primeiro a partir do centro externo, depois a partir do centro ajustado do próprio cubo. Assim um furo central excêntrico não distorce a medida do hexágono.
 4. **Hexágono regular**: em polar, `r(θ) = a / cos(δ)`, com `δ = ((θ − φ) mod 60°) − 30°`. A medida entre faces vale `2a`.
 
-Nas duas vistas, cada inspeção usa a **mediana de N quadros** (padrão 7).
+Nas duas vistas, cada inspeção usa a **mediana de N quadros** (padrão 15).
 
 > ⚠️ Os valores **nominais e tolerâncias padrão são exemplos**:
 > - lateral: flange 60 × 8, cubo 30 × 10, altura total 18;
@@ -255,6 +256,12 @@ Todas as medidas da IHM, da imagem, do CSV e dos registers Modbus estão em **mm
 - **Sem calibração** não há como converter para mm. As cotas aparecem como `--- mm` e uma faixa vermelha "ETAPA NÃO CALIBRADA" aparece na imagem.
 - Ao abrir o programa, um aviso lista as etapas que faltam calibrar.
 - No diálogo de **Calibração**, a referência já vem preenchida com a **medida nominal** da peça: largura da flange na etapa torno, Ø externo na etapa fresa. Com uma peça-padrão conferida no paquímetro/micrômetro, basta clicar em *Medir referência* e depois em *Aplicar nesta etapa*.
+
+## 7.4 Números estáveis (sem "dançar")
+
+- **Vídeo ao vivo:** o valor mostrado é a **mediana dos últimos 15 quadros**, com uma **zona morta de 0,02 mm**: o número só muda se a medida variar mais que isso. A trava é individual por medida. Se a peça for trocada ou sair da imagem, o valor é atualizado na hora. Os dois parâmetros ficam em Configurações → Processamento.
+- **Inspeção (resultado enviado ao CLP):** usa a mediana de **15 quadros**.
+- **Ataque à causa:** em Configurações → Câmera → **"Ajustes do driver da câmera"**, desligue a **exposição automática**, ajuste o **anti-flicker para 60 Hz** e desligue o **balanço de branco automático**. Esse botão depende do backend `dshow` no Windows.
 
 ## 8. Resultados e rastreabilidade
 

@@ -545,13 +545,13 @@ class FlangeInspector:
         cx, cy = int(o.cx), int(o.cy)
         cv2.drawMarker(img, (cx, cy), YELLOW, cv2.MARKER_CROSS, 20, 1, cv2.LINE_AA)
         cv2.putText(img, f"D ext {fmt(o.d)}", (int(o.cx - o.r), int(o.cy - o.r) - 10),
-                    cv2.FONT_HERSHEY_SIMPLEX, 0.6, col("diametro_externo"), 2, cv2.LINE_AA)
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.8, col("diametro_externo"), 2, cv2.LINE_AA)
 
         if feats.bore is not None:
             b = feats.bore
             circle(b, col("diametro_furo_central"), 2)
             cv2.putText(img, f"D furo {fmt(b.d)}", (int(b.cx + b.r) + 5, int(b.cy) + 5),
-                        cv2.FONT_HERSHEY_SIMPLEX, 0.5, col("diametro_furo_central"), 1, cv2.LINE_AA)
+                        cv2.FONT_HERSHEY_SIMPLEX, 0.7, col("diametro_furo_central"), 2, cv2.LINE_AA)
 
         if feats.hub_points is not None:
             for x, y in feats.hub_points[::3]:
@@ -569,13 +569,13 @@ class FlangeInspector:
                 cv2.polylines(img, [pts], True, col("hexagono_entre_faces"), 2, cv2.LINE_AA, shift=4)
                 cv2.putText(img, f"Hex {fmt(feats.hex_across_flats)}",
                             (int(hc[0] - rc), int(hc[1] + rc) + 18),
-                            cv2.FONT_HERSHEY_SIMPLEX, 0.5, col("hexagono_entre_faces"), 1, cv2.LINE_AA)
+                            cv2.FONT_HERSHEY_SIMPLEX, 0.7, col("hexagono_entre_faces"), 2, cv2.LINE_AA)
             elif feats.hub_circle is not None:
                 hcirc = feats.hub_circle
                 circle(hcirc, col("diametro_cubo"), 2)
                 cv2.putText(img, f"D cubo {fmt(hcirc.d)}",
                             (int(hcirc.cx - hcirc.r), int(hcirc.cy + hcirc.r) + 18),
-                            cv2.FONT_HERSHEY_SIMPLEX, 0.5, col("diametro_cubo"), 1, cv2.LINE_AA)
+                            cv2.FONT_HERSHEY_SIMPLEX, 0.7, col("diametro_cubo"), 2, cv2.LINE_AA)
 
         if feats.pcd is not None:
             circle(feats.pcd, col("diametro_primitivo", YELLOW), 1)
@@ -589,5 +589,5 @@ class FlangeInspector:
                 hcol = col("diametro_furos")
             circle(h, hcol, 2)
             cv2.putText(img, str(n), (int(h.cx + h.r) + 3, int(h.cy - h.r)),
-                        cv2.FONT_HERSHEY_SIMPLEX, 0.5, YELLOW, 1, cv2.LINE_AA)
+                        cv2.FONT_HERSHEY_SIMPLEX, 0.7, YELLOW, 2, cv2.LINE_AA)
         return img

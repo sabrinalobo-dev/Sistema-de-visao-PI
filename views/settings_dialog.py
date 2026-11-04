@@ -53,6 +53,7 @@ def _help(text):
 
 class SettingsDialog(QDialog):
     scan_cameras_requested = Signal()     # o Controller faz a busca no hardware
+    driver_settings_requested = Signal()  # abrir a janela do driver da câmera
 
     def __init__(self, config: dict, characteristics: dict, stages: dict, parent=None):
         super().__init__(parent)
@@ -142,8 +143,12 @@ class SettingsDialog(QDialog):
         self._add(f, "camera", "brightness", "Brilho:", _dspin(c["brightness"], -255, 255, 1, 0))
         self._add(f, "camera", "contrast", "Contraste:", _dspin(c["contrast"], -255, 255, 1, 0))
         self._add(f, "camera", "gain", "Ganho:", _dspin(c["gain"], 0, 255, 1, 0))
-        f.addRow("", _help("Para medição, prefira EXPOSIÇÃO MANUAL: a exposição automática "
-                           "muda o brilho entre quadros e desloca levemente as bordas."))
+        drv = QPushButton("Ajustes do driver da câmera (exposição, 60 Hz, balanço de branco)")
+        drv.clicked.connect(self.driver_settings_requested.emit)
+        f.addRow("", drv)
+        f.addRow("", _help("Para medidas estáveis, na janela do driver: desligue a EXPOSIÇÃO "
+                           "AUTOMÁTICA e fixe um valor, ajuste 'Frequência da rede / Anti-flicker' "
+                           "para 60 Hz (Brasil) e desligue o balanço de branco automático."))
         return w
 
     def _tab_processing(self):
@@ -152,6 +157,12 @@ class SettingsDialog(QDialog):
         f = QFormLayout(w)
         self._add(f, "processing", "frames_per_inspection", "Quadros por inspeção (mediana):",
                   _spin(p["frames_per_inspection"], 1, 50))
+        self._add(f, "processing", "live_window", "Vídeo ao vivo — mediana de N quadros:",
+                  _spin(p.get("live_window", 15), 1, 60))
+        self._add(f, "processing", "live_deadband_mm", "Vídeo ao vivo — zona morta (mm):",
+                  _dspin(p.get("live_deadband_mm", 0.02), 0.0, 1.0, 0.005, 3))
+        f.addRow("", _help("O número exibido só muda quando a medida varia mais que a zona morta. "
+                           "Isso evita que os valores fiquem 'dançando' na tela."))
         self._add(f, "processing", "blur_kernel", "Filtro Gaussiano (ímpar):", _spin(p["blur_kernel"], 1, 15, 2))
         self._add(f, "processing", "threshold_mode", "Limiarização:", _combo(["otsu", "fixo"], p["threshold_mode"]))
         self._add(f, "processing", "threshold_value", "Limiar fixo (0-255):", _spin(p["threshold_value"], 0, 255))

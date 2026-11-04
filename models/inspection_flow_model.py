@@ -52,14 +52,14 @@ STATE_TEXT = {
 
 # Passos do fluxo exibidos na IHM (texto, estado em que o passo está "ativo")
 FLOW_STEPS = [
-    ("1. Recebe sinal de inspeção após o torno", FlowState.AGUARDANDO_TORNO),
-    ("2. Realiza a inspeção", FlowState.INSPECIONANDO_TORNO),
+    ("1. Recebe sinal: peça do torno", FlowState.AGUARDANDO_TORNO),
+    ("2. Inspeção lateral (pós-torno)", FlowState.INSPECIONANDO_TORNO),
     ("3. Envia aprovado / reprovado", FlowState.RESULTADO_TORNO),
-    ("4. Recebe sinal: robô removeu a peça", FlowState.RESULTADO_TORNO),
-    ("5. Recebe sinal: robô inseriu peça após fresadora", FlowState.AGUARDANDO_FRESA),
-    ("6. Realiza a inspeção", FlowState.INSPECIONANDO_FRESA),
+    ("4. Recebe sinal: peça removida", FlowState.RESULTADO_TORNO),
+    ("5. Recebe sinal: peça da fresadora", FlowState.AGUARDANDO_FRESA),
+    ("6. Inspeção superior (pós-fresa)", FlowState.INSPECIONANDO_FRESA),
     ("7. Envia aprovado / reprovado", FlowState.RESULTADO_FRESA),
-    ("8. Recebe sinal: robô removeu a peça", FlowState.RESULTADO_FRESA),
+    ("8. Recebe sinal: peça removida", FlowState.RESULTADO_FRESA),
 ]
 
 INPUT_NAMES = ["inspecao_torno", "peca_removida", "inspecao_fresa", "reset_falha"]

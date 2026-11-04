@@ -343,12 +343,12 @@ class SideInspector:
             cv2.rectangle(img, (int(x0 * S), int(y0 * S)), (int(x1 * S), int(y1 * S)),
                           color, 2, cv2.LINE_AA, shift=4)
 
-        def text(t, x, y, color, scale=0.55):
+        def text(t, x, y, color, scale=0.75):
             # texto colorido sobre caixa escura: legível com fundo claro (backlight)
-            (tw, th), base = cv2.getTextSize(t, cv2.FONT_HERSHEY_SIMPLEX, scale, 1)
+            (tw, th), base = cv2.getTextSize(t, cv2.FONT_HERSHEY_SIMPLEX, scale, 2)
             x, y = int(np.clip(x, 2, img.shape[1] - tw - 4)), int(np.clip(y, th + 4, img.shape[0] - 4))
             cv2.rectangle(img, (x - 3, y - th - 4), (x + tw + 3, y + base + 1), (25, 25, 25), -1)
-            cv2.putText(img, t, (x, y), cv2.FONT_HERSHEY_SIMPLEX, scale, color, 1, cv2.LINE_AA)
+            cv2.putText(img, t, (x, y), cv2.FONT_HERSHEY_SIMPLEX, scale, color, 2, cv2.LINE_AA)
 
         fx0, fx1, fy0, fy1 = f.flange_rect
         hx0, hx1, hy0, hy1 = f.hub_rect
@@ -356,22 +356,22 @@ class SideInspector:
         rect(f.hub_rect, col("largura_cubo"))
 
         # cotas
-        text(f"Larg. flange {fmt(f.flange_w)}", fx0, (fy1 + 24) if f.hub_on_top else (fy0 - 10),
+        text(f"Larg. flange {fmt(f.flange_w)}", fx0, (fy1 + 30) if f.hub_on_top else (fy0 - 12),
              col("largura_flange"))
-        text(f"Larg. cubo {fmt(f.hub_w)}", hx0, (hy0 - 10) if f.hub_on_top else (hy1 + 24),
+        text(f"Larg. cubo {fmt(f.hub_w)}", hx0, (hy0 - 12) if f.hub_on_top else (hy1 + 30),
              col("largura_cubo"))
         text(f"Alt. flange {fmt(f.flange_h)}", fx1 + 8, (fy0 + fy1) / 2 + 5, col("altura_flange"))
         text(f"Alt. cubo {fmt(f.hub_h)}", hx1 + 8, (hy0 + hy1) / 2 + 5, col("altura_cubo"))
         text(f"Alt. total {fmt(f.total_h)}", fx1 + 8,
-             (min(fy0, hy0) + 14) if f.hub_on_top else (max(fy1, hy1) - 4), col("altura_total"))
+             (min(fy0, hy0) - 14) if f.hub_on_top else (max(fy1, hy1) + 30), col("altura_total"))
         # eixos de simetria (desalinhamento)
         cf, ch = (fx0 + fx1) / 2, (hx0 + hx1) / 2
         y_min, y_max = min(fy0, hy0), max(fy1, hy1)
         cv2.line(img, (int(cf), int(y_min) - 15), (int(cf), int(y_max) + 15), YELLOW, 1, cv2.LINE_AA)
         cv2.line(img, (int(ch), int(y_min) - 15), (int(ch), int(y_max) + 15), col("desalinhamento_cubo"),
                  1, cv2.LINE_AA)
-        text(f"Desalinh. {fmt(f.misalignment)}", cf + 6, y_max + 48 if f.hub_on_top else y_min - 36,
+        text(f"Desalinh. {fmt(f.misalignment)}", cf + 6, y_max + 64 if f.hub_on_top else y_min - 44,
              col("desalinhamento_cubo"))
         if abs(f.angle_deg) > 0.05:
-            text(f"(imagem endireitada {f.angle_deg:+.2f} graus)", 12, img.shape[0] - 12, YELLOW, 0.5)
+            text(f"(imagem endireitada {f.angle_deg:+.2f} graus)", 12, img.shape[0] - 12, YELLOW, 0.6)
         return img
