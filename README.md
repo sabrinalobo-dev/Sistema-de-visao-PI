@@ -215,6 +215,10 @@ O OpenCV identifica as câmeras só por número (0, 1, 2...). A webcam do notebo
 | ⚙ Configurações | câmera, processamento, Modbus, tolerâncias, sistema (senha padrão: `1234`) |
 | Reset falha | sai do estado FALHA e volta a aguardar peça do torno |
 
+**Simulação guiada:** só o botão do **próximo sinal esperado** fica habilitado e destacado em amarelo. A barra de status no rodapé mostra o que o sistema espera e explica quando um sinal do CLP é ignorado por estar fora de ordem.
+
+**Sem calibração:** a inspeção manual é bloqueada com um aviso. Uma inspeção pedida pelo CLP vai para **FALHA** (saída `erro`) em vez de REPROVADO, para não refugar peças boas por erro de configuração.
+
 ## 10. Solução de problemas
 
 | Sintoma | Verificar |
@@ -226,4 +230,5 @@ O OpenCV identifica as câmeras só por número (0, 1, 2...). A webcam do notebo
 | Furos não detectados | aumente o contraste/iluminação; reduza "área mínima de furo" |
 | Cubo/hexágono sem medida | contraste insuficiente entre a face do cubo e a flange: ajuste a luz ou reduza "gradiente mínimo" |
 | Modbus "não foi possível abrir 0.0.0.0:502" | porta em uso ou sem permissão; libere no firewall do Windows |
+| Botão de simulação desabilitado | o sistema espera outro sinal: veja a barra de status / passo destacado no fluxo |
 | Inspeções repetidas no modo servidor | o CLP escreve em nível: desative "zerar a coil de comando" |

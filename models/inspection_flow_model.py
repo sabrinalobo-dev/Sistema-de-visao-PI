@@ -63,6 +63,13 @@ FLOW_STEPS = [
 ]
 
 INPUT_NAMES = ["inspecao_torno", "peca_removida", "inspecao_fresa", "reset_falha"]
+
+INPUT_TEXT = {
+    "inspecao_torno": "Peça do torno",
+    "peca_removida": "Peça removida",
+    "inspecao_fresa": "Peça da fresa",
+    "reset_falha": "Reset",
+}
 OUTPUT_NAMES = ["pronto", "ocupado", "aprovado", "reprovado", "concluida", "erro"]
 
 
@@ -81,6 +88,8 @@ class InspectionFlowModel:
         self.on_state_changed: List[Callable[[FlowState], None]] = []
         self.on_request_inspection: List[Callable[[str], None]] = []
         self.on_log: List[Callable[[str], None]] = []
+        self.on_warning: List[Callable[[str], None]] = []   # sinal ignorado etc.
+        self.on_reset: List[Callable[[], None]] = []
 
     # ------------------------------------------------------------ helpers
     def _emit(self, callbacks, *args):
@@ -89,6 +98,22 @@ class InspectionFlowModel:
 
     def _log(self, msg: str):
         self._emit(self.on_log, msg)
+
+    def _ignored(self, name: str) -> None:
+        exp = ", ".join(INPUT_TEXT[n] for n in self.expected_inputs() if n != "reset_falha")
+        msg = (f"Sinal '{INPUT_TEXT[name]}' ignorado: o sistema está em "
+               f"'{STATE_TEXT[self.state]}'. Esperado: {exp or 'aguarde a inspeção'}.")
+        self._log("AVISO: " + msg)
+        self._emit(self.on_warning, msg)
+
+    def expected_inputs(self) -> set:
+        """Sinais do CLP aceitos no estado atual (o reset é sempre aceito)."""
+        return {
+            FlowState.AGUARDANDO_TORNO: {"inspecao_torno"},
+            FlowState.RESULTADO_TORNO: {"peca_removida"},
+            FlowState.AGUARDANDO_FRESA: {"inspecao_fresa"},
+            FlowState.RESULTADO_FRESA: {"peca_removida"},
+        }.get(self.state, set()) | {"reset_falha"}
 
     def _set_state(self, new_state: FlowState):
         if new_state != self.state:
@@ -129,7 +154,7 @@ class InspectionFlowModel:
                 self._set_state(FlowState.INSPECIONANDO_TORNO)
                 self._emit(self.on_request_inspection, "torno")
             else:
-                self._log(f"AVISO: sinal 'inspeção torno' ignorado no estado '{STATE_TEXT[s]}'")
+                self._ignored(name)
 
         elif name == "inspecao_fresa":
             if s == FlowState.AGUARDANDO_FRESA:
@@ -137,7 +162,7 @@ class InspectionFlowModel:
                 self._set_state(FlowState.INSPECIONANDO_FRESA)
                 self._emit(self.on_request_inspection, "fresa")
             else:
-                self._log(f"AVISO: sinal 'inspeção fresa' ignorado no estado '{STATE_TEXT[s]}'")
+                self._ignored(name)
 
         elif name == "peca_removida":
             if s == FlowState.RESULTADO_TORNO:
@@ -153,7 +178,7 @@ class InspectionFlowModel:
                 self._log("Ciclo completo.")
                 self._set_state(FlowState.AGUARDANDO_TORNO)
             else:
-                self._log(f"AVISO: sinal 'peça removida' ignorado no estado '{STATE_TEXT[s]}'")
+                self._ignored(name)
 
     # ------------------------------------------------------------ resultados
     def inspection_finished(self, approved: bool) -> None:
@@ -180,8 +205,9 @@ class InspectionFlowModel:
         self.fault_message = ""
         self.last_result = None
         self._log("Reset do fluxo.")
-        # sempre notifica, mesmo que já esteja em AGUARDANDO_TORNO
         self.state = FlowState.AGUARDANDO_TORNO
+        self._emit(self.on_reset)
+        # sempre notifica, mesmo que já esteja em AGUARDANDO_TORNO
         self._emit(self.on_state_changed, self.state)
 
     def current_step_index(self) -> int:

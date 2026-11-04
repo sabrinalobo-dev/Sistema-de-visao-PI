@@ -29,7 +29,7 @@ from controllers.modbus_controller import ModbusController
 from models.config_model import CHARACTERISTICS, REGISTER_ORDER, STAGES, ConfigModel
 from models.flange_inspector import FlangeInspector
 from models.history_model import HistoryModel
-from models.inspection_flow_model import STATE_TEXT, FlowState, InspectionFlowModel
+from models.inspection_flow_model import INPUT_TEXT, STATE_TEXT, FlowState, InspectionFlowModel
 from models.measurement_model import InspectionResult, MeasurementModel
 from views.calibration_dialog import CalibrationDialog
 from views.main_view import MainView
@@ -79,6 +79,8 @@ class MainController:
         self.flow.on_state_changed.append(self._on_flow_state)
         self.flow.on_request_inspection.append(self._on_flow_request_inspection)
         self.flow.on_log.append(self.view.append_log)
+        self.flow.on_warning.append(lambda msg: self.view.show_status(msg, "warn"))
+        self.flow.on_reset.append(self._on_flow_reset)
 
         # ---- Inicialização
         self.view.set_calibration_status(self.measurement.pixels_per_mm)
@@ -172,6 +174,17 @@ class MainController:
             self.view.set_stage_selector(stage)
             if self.camera is not None:
                 self.camera.set_live_stage(stage)
+        expected = self.flow.expected_inputs()
+        nxt = [INPUT_TEXT[n] for n in expected if n != "reset_falha"]
+        if state in INSPECTING:
+            hint = "Inspecionando... aguarde."
+        elif state == FlowState.FALHA:
+            hint = "Em falha: clique em 'Reset'."
+        else:
+            hint = "Próximo sinal do robô: " + ", ".join(nxt)
+        self.view.set_expected_signals(expected, hint)
+        self.view.show_status(f"{STATE_TEXT[state]}  —  {hint}",
+                              "error" if state == FlowState.FALHA else "info")
         if state in INSPECTING:
             self.view.set_result("inspecionando", "INSPECIONANDO", STAGES[stage])
             self.view.show_live_tab()
@@ -182,6 +195,10 @@ class MainController:
         self._push_outputs()
 
     def _on_flow_request_inspection(self, stage: str):
+        if not self.measurement.is_calibrated():
+            # Erro de configuração não deve refugar uma peça boa -> FALHA
+            self.flow.fault("Sistema NÃO calibrado — use o botão 'Calibração'")
+            return
         n = int(self.config.section("processing").get("frames_per_inspection", 7))
         timeout_s = float(self.config.section("processing").get("inspection_timeout_s", 10))
         self._request(f"auto:{stage}", n)
@@ -193,9 +210,16 @@ class MainController:
             self.flow.fault("Tempo de inspeção esgotado (câmera não respondeu)")
 
     def reset_fault(self):
-        self._timeout.stop()
-        self._last_result = None
+        """Botão 'Reset falha' da IHM. O reset vindo do CLP/simulação chama
+        flow.reset() direto; os dois caem em _on_flow_reset."""
         self.flow.reset()
+
+    def _on_flow_reset(self):
+        self._timeout.stop()
+        self._busy_tags.discard("auto:torno")
+        self._busy_tags.discard("auto:fresa")
+        self._last_result = None
+        self.view.set_result("aguardando", "AGUARDANDO", "Sistema resetado")
 
     # ============================================================ visão
     def _request(self, tag: str, n_frames: int) -> bool:
@@ -261,7 +285,13 @@ class MainController:
 
     def manual_inspection(self, stage: str):
         if self.flow.state in INSPECTING or self._busy_tags:
-            self.view.append_log("Inspeção manual ignorada: já existe uma análise em andamento.")
+            self.view.show_status("Inspeção manual ignorada: já existe uma análise em andamento.", "warn")
+            return
+        if not self.measurement.is_calibrated():
+            self.view.show_message("Inspeção manual",
+                                   "O sistema ainda NÃO está calibrado.\n\n"
+                                   "Clique em 'Calibração', posicione a peça-padrão e meça a "
+                                   "referência (ou digite a escala px/mm) antes de inspecionar.", True)
             return
         n = int(self.config.section("processing").get("frames_per_inspection", 7))
         self.view.set_result("inspecionando", "INSPECIONANDO", f"[MANUAL] {STAGES[stage]}")
@@ -269,10 +299,11 @@ class MainController:
 
     def save_snapshot(self):
         if self.camera is None or self.camera.last_frame() is None:
-            self.view.append_log("Sem imagem para salvar.")
+            self.view.show_status("Sem imagem para salvar (câmera não está enviando imagens).", "warn")
             return
         path = self.history.save_image(self.camera.last_frame(), "captura")
         self.view.append_log(f"Imagem salva: {path}")
+        self.view.show_status(f"Imagem salva em {path}", "ok")
 
     # ============================================================ calibração
     def open_calibration(self):

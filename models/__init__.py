@@ -11,7 +11,7 @@ from .config_model import ConfigModel, CHARACTERISTICS, STAGES, REGISTER_ORDER
 from .flange_inspector import FlangeInspector, FlangeFeatures, Circle
 from .measurement_model import MeasurementModel, InspectionResult, CharacteristicResult
 from .inspection_flow_model import (InspectionFlowModel, FlowState, STATE_TEXT,
-                                    FLOW_STEPS, INPUT_NAMES, OUTPUT_NAMES)
+                                    FLOW_STEPS, INPUT_NAMES, INPUT_TEXT, OUTPUT_NAMES)
 from .history_model import HistoryModel
 
 __all__ = [
@@ -19,6 +19,6 @@ __all__ = [
     "FlangeInspector", "FlangeFeatures", "Circle",
     "MeasurementModel", "InspectionResult", "CharacteristicResult",
     "InspectionFlowModel", "FlowState", "STATE_TEXT", "FLOW_STEPS",
-    "INPUT_NAMES", "OUTPUT_NAMES",
+    "INPUT_NAMES", "INPUT_TEXT", "OUTPUT_NAMES",
     "HistoryModel",
 ]

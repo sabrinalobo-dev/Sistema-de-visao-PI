@@ -54,7 +54,7 @@ def main():
     # 3. Controller (faz as ligações entre Models e View)
     controller = MainController(config, measurement, flow, history, view)
 
-    view.show()
+    view.showMaximized()   # ocupa a tela inteira (notebook ou monitor da célula)
     app.aboutToQuit.connect(controller.cleanup)   # encerra as threads com segurança
     sys.exit(app.exec())
 

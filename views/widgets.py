@@ -26,6 +26,11 @@ QPushButton:disabled {{ color: #5b6470; }}
 QPushButton#primary {{ background: {INFO}; border-color: {INFO}; }}
 QPushButton#danger  {{ background: #7a2a2a; border-color: #94403f; }}
 QPushButton#sim     {{ background: #3a2f12; border-color: #6b5520; }}
+QPushButton#sim:disabled {{ background: #1f242b; border-color: {BORDER}; color: #5b6470; }}
+QPushButton#simNext {{ background: {WARN}; border: 2px solid #ffffff; color: #15181d; }}
+QStatusBar {{ background: {PANEL}; border-top: 1px solid {BORDER}; }}
+QStatusBar QLabel {{ background: transparent; padding: 2px 6px; }}
+QScrollArea {{ border: none; }}
 QTabWidget::pane {{ border: 1px solid {BORDER}; border-radius: 4px; }}
 QTabBar::tab {{ background: {PANEL}; padding: 6px 16px; border: 1px solid {BORDER};
                border-bottom: none; border-top-left-radius: 4px; border-top-right-radius: 4px; }}

@@ -141,6 +141,26 @@ class TestFlow(unittest.TestCase):
         self.pulse("peca_removida")
         self.assertEqual(self.f.state, FlowState.AGUARDANDO_FRESA)
 
+    def test_expected_inputs(self):
+        f = self.f
+        self.assertEqual(f.expected_inputs(), {"inspecao_torno", "reset_falha"})
+        self.pulse("inspecao_torno")
+        self.assertEqual(f.expected_inputs(), {"reset_falha"})
+        f.inspection_finished(True)
+        self.assertEqual(f.expected_inputs(), {"peca_removida", "reset_falha"})
+        self.pulse("peca_removida")
+        self.assertEqual(f.expected_inputs(), {"inspecao_fresa", "reset_falha"})
+
+    def test_warning_and_reset_callbacks(self):
+        warns, resets = [], []
+        self.f.on_warning.append(warns.append)
+        self.f.on_reset.append(lambda: resets.append(1))
+        self.pulse("inspecao_fresa")
+        self.assertEqual(len(warns), 1)
+        self.assertIn("Esperado: Peça do torno", warns[0])
+        self.pulse("reset_falha")
+        self.assertEqual(resets, [1])
+
     def test_fault_and_reset(self):
         self.pulse("inspecao_torno")
         self.f.fault("teste")

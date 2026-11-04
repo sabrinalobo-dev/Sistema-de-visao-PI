@@ -24,7 +24,7 @@ from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QColor, QImage, QPixmap
 from PySide6.QtWidgets import (
     QAbstractItemView, QComboBox, QGridLayout, QGroupBox, QHBoxLayout, QHeaderView,
-    QInputDialog, QLabel, QLineEdit, QMainWindow, QMessageBox, QPlainTextEdit, QPushButton, QSizePolicy, QSplitter,
+    QInputDialog, QLabel, QLineEdit, QMainWindow, QMessageBox, QScrollArea, QStatusBar, QPlainTextEdit, QPushButton, QSizePolicy, QSplitter,
     QTableWidget, QTableWidgetItem, QTabWidget, QVBoxLayout, QWidget,
 )
 
@@ -73,11 +73,12 @@ class MainView(QMainWindow):
                  flow_steps: list):
         super().__init__()
         self.setWindowTitle("Sistema de Visão — Inspeção de Flange | Projeto Integrador")
-        self.setMinimumSize(1280, 780)
+        self.setMinimumSize(1024, 640)
         self.setStyleSheet(APP_STYLE)
         self._stages = stages
         self._step_labels = []
         self._in_leds, self._out_leds = {}, {}
+        self._sim_buttons = {}
         self._build(input_labels, output_labels, flow_steps)
 
     # ================================================================ UI
@@ -97,6 +98,12 @@ class MainView(QMainWindow):
         split.setSizes([950, 380])
         main.addWidget(split, 1)
         self.setCentralWidget(root)
+
+        # Barra de status: diz ao operador o que o sistema espera
+        self.status = QStatusBar()
+        self.lbl_status = QLabel("")
+        self.status.addWidget(self.lbl_status, 1)
+        self.setStatusBar(self.status)
 
     def _build_header(self):
         h = QHBoxLayout()
@@ -194,14 +201,23 @@ class MainView(QMainWindow):
         return w
 
     def _build_right(self, input_labels, output_labels, flow_steps):
-        w = QWidget()
-        w.setMinimumWidth(340)
-        w.setMaximumWidth(440)
-        v = QVBoxLayout(w)
-        v.setContentsMargins(0, 0, 0, 0)
-
+        # Painel com rolagem: em telas pequenas (notebook) nada fica escondido
+        # O painel de RESULTADO fica fixo no topo; o restante tem rolagem.
+        outer = QWidget()
+        outer.setMinimumWidth(350)
+        outer.setMaximumWidth(460)
+        ov = QVBoxLayout(outer)
+        ov.setContentsMargins(0, 0, 0, 0)
         self.banner = ResultBanner()
-        v.addWidget(self.banner)
+        ov.addWidget(self.banner)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        ov.addWidget(scroll, 1)
+        w = QWidget()
+        scroll.setWidget(w)
+        v = QVBoxLayout(w)
+        v.setContentsMargins(0, 0, 4, 0)
 
         g_flow = QGroupBox("Fluxo de inspeção")
         gf = QVBoxLayout(g_flow)
@@ -245,10 +261,15 @@ class MainView(QMainWindow):
             b = QPushButton(text)
             b.setObjectName("sim")
             b.clicked.connect(lambda _=False, n=name: self.simulate_signal.emit(n))
+            self._sim_buttons[name] = b
             gs.addWidget(b, i // 2, i % 2)
+        self.lbl_sim_hint = QLabel("")
+        self.lbl_sim_hint.setWordWrap(True)
+        self.lbl_sim_hint.setStyleSheet(f"color: {MUTED}; background: transparent;")
+        gs.addWidget(self.lbl_sim_hint, 2, 0, 1, 2)
         v.addWidget(self.g_sim)
         v.addStretch(1)
-        return w
+        return outer
 
     # ================================================================ API
     def display_frame(self, img: QImage) -> None:
@@ -306,6 +327,22 @@ class MainView(QMainWindow):
             self.chip_calib.set_status(f"Calibrado: {ppm:.3f} px/mm", OK)
         else:
             self.chip_calib.set_status("NÃO calibrado", NOK)
+
+    def set_expected_signals(self, expected: set, hint: str = "") -> None:
+        """Habilita/destaca só os botões de simulação válidos no estado atual."""
+        for name, b in self._sim_buttons.items():
+            ok = name in expected
+            b.setEnabled(ok)
+            nxt = ok and name != "reset_falha"
+            b.setObjectName("simNext" if nxt else "sim")
+            b.style().unpolish(b)
+            b.style().polish(b)
+        self.lbl_sim_hint.setText(hint)
+
+    def show_status(self, text: str, kind: str = "info") -> None:
+        color = {"info": "#e6e9ee", "warn": WARN, "error": NOK, "ok": OK}.get(kind, "#e6e9ee")
+        self.lbl_status.setStyleSheet(f"color: {color}; background: transparent; font-weight: 600;")
+        self.lbl_status.setText(text)
 
     def set_simulation_visible(self, visible: bool) -> None:
         self.g_sim.setVisible(visible)
