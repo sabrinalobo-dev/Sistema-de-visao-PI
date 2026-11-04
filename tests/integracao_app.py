@@ -55,13 +55,15 @@ def check(label, ok):
 
 def build(mode):
     cfg = ConfigModel(os.path.join(tmp, f"cfg_{mode}.json"))
-    cfg.data["camera"]["source"] = imgs["torno_ok"]
-    cfg.data["calibration"]["pixels_per_mm"] = 10.0
+    cfg.data["camera"]["source"] = imgs["torno_ok"]          # vista lateral
+    cfg.data["camera"]["fresa_source"] = imgs["fresa_ok"]    # 2ª "câmera": vista superior
+    cfg.data["calibration"]["torno"]["pixels_per_mm"] = 10.0
+    cfg.data["calibration"]["fresa"]["pixels_per_mm"] = 10.0
     cfg.data["modbus"].update(mode=mode, host="127.0.0.1", port=PORT, poll_ms=50)
     cfg.data["processing"]["frames_per_inspection"] = 3
     cfg.data["system"]["output_dir"] = os.path.join(tmp, f"res_{mode}")
     cfg.save()
-    m = MeasurementModel(10.0)
+    m = MeasurementModel({"torno": 10.0, "fresa": 10.0})
     flow = InspectionFlowModel(True)
     hist = HistoryModel(cfg.output_dir(), True)
     view = MainView(STAGES, INPUT_LABELS, OUTPUT_LABELS, [t for t, _ in FLOW_STEPS])
@@ -71,10 +73,9 @@ def build(mode):
     return cfg, flow, view, ctl
 
 
-def swap_image(ctl, name):
-    ctl.camera.stop()
-    ctl.config.data["camera"]["source"] = imgs[name]
-    ctl._start_camera()
+def swap_image(ctl, name, key="fresa_source"):
+    ctl.config.data["camera"][key] = imgs[name]
+    ctl._ensure_camera(ctl.flow.current_stage)
     wait(lambda: ctl.camera.last_frame() is not None)
 
 
@@ -93,15 +94,20 @@ wait(lambda: False, 0.6)
 check("sinal fora de sequência ignorado", flow.state == FlowState.RESULTADO_TORNO)
 ctl._on_simulate("peca_removida")
 check("aguardando fresa", wait(lambda: flow.state == FlowState.AGUARDANDO_FRESA))
+check("trocou automaticamente para a câmera da fresa",
+      wait(lambda: "fresa_ok" in view.chip_camera.text(), 5))
 
 swap_image(ctl, "fresa_nok_furo")
 ctl._on_simulate("inspecao_fresa")
 check("inspecionou fresa -> RESULTADO_FRESA", wait(lambda: flow.state == FlowState.RESULTADO_FRESA))
 check("fresa reprovada (furo)", flow.last_result is False)
+check("tabela mostra Ø furos NOK", any("NOK" == (view.table.item(r, 5).text() if view.table.item(r, 5) else "")
+      and "Furos" in view.table.item(r, 0).text() for r in range(view.table.rowCount())))
 wait(lambda: False, 0.5)
 view.grab().save(os.path.join(ROOT, "docs", "ihm_screenshot.png"))
 ctl._on_simulate("peca_removida")
 check("ciclo completo -> aguardando torno", wait(lambda: flow.state == FlowState.AGUARDANDO_TORNO))
+check("voltou para a câmera do torno (lateral)", wait(lambda: "torno_ok" in view.chip_camera.text(), 5))
 csvs = [f for f in os.listdir(cfg.output_dir()) if f.endswith(".csv")]
 check("CSV de histórico gravado", len(csvs) == 1)
 ctl.cleanup()
@@ -142,8 +148,8 @@ def plc_script():
         c.write_single_coil(inp["inspecao_torno"], True)
         o = wait_out("concluida", True)
         log.append(("CLP leu aprovado (torno)", o["aprovado"] and not o["reprovado"]))
-        regs = c.read_holding_registers(0, 19)
-        log.append((f"registers {regs[:3]} / Ø ext x100 = {regs[10]}",
+        regs = c.read_holding_registers(0, 25)
+        log.append((f"registers {regs[:3]} / largura flange x100 = {regs[10]}",
                     regs[0] == 3 and regs[1] == 1 and 5990 <= regs[10] <= 6010))
         log.append(("coil de comando zerada pelo PC (auto_clear)",
                     c.read_coils(inp["inspecao_torno"], 1) == [False]))

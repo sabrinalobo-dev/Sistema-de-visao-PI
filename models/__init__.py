@@ -2,20 +2,23 @@
 Camada MODEL: regras de negócio e dados. Não importa nada de Qt/PySide6.
 
 - config_model          -> leitura/gravação da configuração (JSON)
-- flange_inspector      -> algoritmo de visão (medidas em pixels)
+- flange_inspector      -> visão: vista SUPERIOR (medidas em pixels)
+- side_inspector        -> visão: vista LATERAL, 2 retângulos (pixels)
 - measurement_model     -> calibração, conversão p/ mm e tolerâncias
 - inspection_flow_model -> máquina de estados do fluxo com o robô/CLP
 - history_model         -> registro CSV + imagens
 """
-from .config_model import ConfigModel, CHARACTERISTICS, STAGES, REGISTER_ORDER
+from .config_model import ConfigModel, CHARACTERISTICS, STAGES, STAGE_VIEW, REGISTER_ORDER
 from .flange_inspector import FlangeInspector, FlangeFeatures, Circle
+from .side_inspector import SideInspector, SideFeatures
 from .measurement_model import MeasurementModel, InspectionResult, CharacteristicResult
 from .inspection_flow_model import (InspectionFlowModel, FlowState, STATE_TEXT,
                                     FLOW_STEPS, INPUT_NAMES, INPUT_TEXT, OUTPUT_NAMES)
 from .history_model import HistoryModel
 
 __all__ = [
-    "ConfigModel", "CHARACTERISTICS", "STAGES", "REGISTER_ORDER",
+    "ConfigModel", "CHARACTERISTICS", "STAGES", "STAGE_VIEW", "REGISTER_ORDER",
+    "SideInspector", "SideFeatures",
     "FlangeInspector", "FlangeFeatures", "Circle",
     "MeasurementModel", "InspectionResult", "CharacteristicResult",
     "InspectionFlowModel", "FlowState", "STATE_TEXT", "FLOW_STEPS",

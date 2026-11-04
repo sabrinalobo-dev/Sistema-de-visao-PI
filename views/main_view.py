@@ -322,11 +322,14 @@ class MainView(QMainWindow):
     def set_modbus_status(self, ok: bool, msg: str) -> None:
         self.chip_modbus.set_status(f"Modbus: {msg}", OK if ok else NOK)
 
-    def set_calibration_status(self, ppm: float) -> None:
-        if ppm > 0:
-            self.chip_calib.set_status(f"Calibrado: {ppm:.3f} px/mm", OK)
-        else:
-            self.chip_calib.set_status("NÃO calibrado", NOK)
+    def set_calibration_status(self, ppm_by_stage: dict) -> None:
+        """Mostra a escala de cada etapa; vermelho se alguma não estiver calibrada."""
+        parts = []
+        for st, text in self._stages.items():
+            p = ppm_by_stage.get(st, 0.0)
+            parts.append(f"{text}: {p:.3f} px/mm" if p > 0 else f"{text}: NÃO calibrado")
+        all_ok = all(ppm_by_stage.get(st, 0.0) > 0 for st in self._stages)
+        self.chip_calib.set_status("Calibração — " + "  |  ".join(parts), OK if all_ok else NOK)
 
     def set_expected_signals(self, expected: set, hint: str = "") -> None:
         """Habilita/destaca só os botões de simulação válidos no estado atual."""

@@ -18,6 +18,14 @@ import os
 # ---------------------------------------------------------------------------
 # chave -> (rótulo exibido na IHM, unidade)
 CHARACTERISTICS = {
+    # --- vista LATERAL (após o torno): silhueta = 2 retângulos
+    "largura_flange":        ("Largura flange (Ø ext.)", "mm"),
+    "altura_flange":         ("Altura (espessura) flange", "mm"),
+    "largura_cubo":          ("Largura cubo (Ø cubo)", "mm"),
+    "altura_cubo":           ("Altura cubo", "mm"),
+    "altura_total":          ("Altura total", "mm"),
+    "desalinhamento_cubo":   ("Desalinhamento do cubo", "mm"),
+    # --- vista SUPERIOR (após a fresadora)
     "diametro_externo":      ("Ø Externo", "mm"),
     "diametro_furo_central": ("Ø Furo central", "mm"),
     "diametro_cubo":         ("Ø Cubo", "mm"),
@@ -37,6 +45,12 @@ STAGES = {
     "fresa": "Após Fresadora",
 }
 
+# Vista usada em cada etapa: "lateral" (2 retângulos) ou "superior" (topo)
+STAGE_VIEW = {
+    "torno": "lateral",
+    "fresa": "superior",
+}
+
 
 def _tol(enabled, nominal, tol_inf, tol_sup):
     """Cria o dicionário de tolerância de uma característica."""
@@ -52,6 +66,10 @@ DEFAULT_CONFIG = {
         # prioridade sobre o índice — assim o sistema não pega a webcam do
         # notebook mesmo que a numeração mude. Deixe vazio para usar só o índice.
         "device_name": "C270",
+        # Câmera da etapa FRESA (vista superior). Vazio = usa a mesma câmera.
+        # Preencha se houver uma segunda câmera (ex.: outro índice ou nome).
+        "fresa_source": "",
+        "fresa_device_name": "",
         # auto | dshow (Windows) | msmf (Windows) | v4l2 (Linux)
         "backend": "auto",
         "width": 1280,
@@ -75,10 +93,11 @@ DEFAULT_CONFIG = {
         "live_overlay": True,             # desenha as medições no vídeo ao vivo
         "inspection_timeout_s": 10.0,
     },
+    # Escala separada por etapa: a vista lateral e a superior ficam a
+    # distâncias diferentes da câmera.
     "calibration": {
-        "pixels_per_mm": 0.0,
-        "reference_diameter_mm": 60.0,
-        "date": "",
+        "torno": {"pixels_per_mm": 0.0, "reference_mm": 60.0, "date": ""},
+        "fresa": {"pixels_per_mm": 0.0, "reference_mm": 60.0, "date": ""},
     },
     "modbus": {
         # simulacao | servidor (PC é escravo) | cliente (PC é mestre)
@@ -111,15 +130,18 @@ DEFAULT_CONFIG = {
         "registers_base": 0,      # holding registers com estado + medições (x100)
     },
     "tolerances": {
-        "torno": {
-            "diametro_externo":      _tol(True, 60.0, -0.20, 0.20),
-            "diametro_furo_central": _tol(True, 12.0, -0.10, 0.15),
-            "diametro_cubo":         _tol(True, 30.0, -0.20, 0.20),
-            "concentricidade":       _tol(True, 0.0, 0.0, 0.30),
+        "torno": {   # vista lateral
+            "largura_flange":        _tol(True, 60.0, -0.20, 0.20),
+            "altura_flange":         _tol(True, 8.0, -0.15, 0.15),
+            "largura_cubo":          _tol(True, 30.0, -0.20, 0.20),
+            "altura_cubo":           _tol(True, 10.0, -0.15, 0.15),
+            "altura_total":          _tol(True, 18.0, -0.20, 0.20),
+            "desalinhamento_cubo":   _tol(True, 0.0, 0.0, 0.30),
         },
-        "fresa": {
+        "fresa": {   # vista superior
             "diametro_externo":      _tol(True, 60.0, -0.20, 0.20),
             "diametro_furo_central": _tol(True, 12.0, -0.10, 0.15),
+            "concentricidade":       _tol(True, 0.0, 0.0, 0.30),
             "hexagono_entre_faces":  _tol(True, 26.0, -0.20, 0.20),
             "quantidade_furos":      _tol(True, 6, 0, 0),
             "diametro_furos":        _tol(True, 5.0, -0.10, 0.15),
@@ -137,6 +159,26 @@ DEFAULT_CONFIG = {
         "restart_after_torno_reject": True,
     },
 }
+
+
+def _migrate(loaded: dict) -> dict:
+    """Converte configurações de versões anteriores para o formato atual."""
+    cal = loaded.get("calibration")
+    if isinstance(cal, dict) and "pixels_per_mm" in cal:
+        # Formato antigo: uma escala única, medida com a vista SUPERIOR.
+        loaded["calibration"] = {
+            "torno": {"pixels_per_mm": 0.0, "reference_mm": 60.0, "date": ""},
+            "fresa": {"pixels_per_mm": float(cal.get("pixels_per_mm", 0.0)),
+                      "reference_mm": float(cal.get("reference_diameter_mm", 60.0)),
+                      "date": cal.get("date", "")},
+        }
+    tol = loaded.get("tolerances", {})
+    if "torno" in tol and "largura_flange" not in tol["torno"]:
+        # Etapa torno antiga (vista superior) -> passa a ser vista lateral
+        tol.pop("torno")
+    if "fresa" in tol and "concentricidade" not in tol["fresa"]:
+        tol["fresa"]["concentricidade"] = _tol(True, 0.0, 0.0, 0.30)
+    return loaded
 
 
 def _deep_merge(defaults: dict, loaded: dict) -> dict:
@@ -166,7 +208,7 @@ class ConfigModel:
             try:
                 with open(self.path, "r", encoding="utf-8") as f:
                     loaded = json.load(f)
-                self.data = _deep_merge(DEFAULT_CONFIG, loaded)
+                self.data = _deep_merge(DEFAULT_CONFIG, _migrate(loaded))
             except (OSError, json.JSONDecodeError) as exc:
                 print(f"[CONFIG] Erro ao ler {self.path}: {exc}. Usando padrão.")
                 self.data = copy.deepcopy(DEFAULT_CONFIG)

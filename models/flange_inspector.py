@@ -29,6 +29,8 @@ from typing import List, Optional, Tuple
 import cv2
 import numpy as np
 
+from models.side_inspector import SideFeatures, SideInspector
+
 
 # ---------------------------------------------------------------------------
 # Estruturas de dados
@@ -46,9 +48,10 @@ class Circle:
 
 @dataclass
 class FlangeFeatures:
-    """Resultado bruto (em pixels) da análise de UM quadro."""
+    """Resultado bruto (em pixels) da análise SUPERIOR de UM quadro."""
     found: bool = False
     message: str = ""
+    view: str = "superior"
     outer: Optional[Circle] = None
     bore: Optional[Circle] = None
     holes: List[Circle] = field(default_factory=list)
@@ -59,6 +62,7 @@ class FlangeFeatures:
     hex_across_flats: Optional[float] = None
     hex_rotation_deg: Optional[float] = None
     hub_roundness: Optional[float] = None      # desvio padrão relativo do raio
+    hub_center: Optional[Tuple[float, float]] = None   # centro usado no ajuste do hexágono
 
     @property
     def concentricity_px(self) -> Optional[float]:
@@ -197,9 +201,11 @@ class FlangeInspector:
 
     def __init__(self, params: dict):
         self.params = dict(params)
+        self.side = SideInspector(self.params, self._binarize)
 
     def update_params(self, params: dict) -> None:
         self.params = dict(params)
+        self.side = SideInspector(self.params, self._binarize)
 
     # ------------------------------------------------------------- análise
     def _binarize(self, gray: np.ndarray) -> np.ndarray:
@@ -223,18 +229,28 @@ class FlangeInspector:
         mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, kernel)
         return mask
 
-    def analyze(self, frame_bgr: np.ndarray) -> FlangeFeatures:
+    def _prepare(self, frame_bgr: np.ndarray) -> np.ndarray:
+        gray = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2GRAY) if frame_bgr.ndim == 3 else frame_bgr
+        k = int(self.params.get("blur_kernel", 5))
+        k = k + 1 if k % 2 == 0 else k
+        return cv2.GaussianBlur(gray, (k, k), 0) if k > 1 else gray
+
+    def analyze(self, frame_bgr: np.ndarray, view: str = "superior"):
+        """
+        Analisa um quadro. ``view`` = "superior" (topo, etapa fresa) ou
+        "lateral" (2 retângulos, etapa torno).
+        """
+        if frame_bgr is None or frame_bgr.size == 0:
+            return (SideFeatures if view == "lateral" else FlangeFeatures)(message="Quadro vazio")
+        blurred = self._prepare(frame_bgr)
+        if view == "lateral":
+            return self.side.analyze(blurred)
+        return self._analyze_top(blurred)
+
+    def _analyze_top(self, blurred: np.ndarray) -> FlangeFeatures:
         p = self.params
         feats = FlangeFeatures()
-        if frame_bgr is None or frame_bgr.size == 0:
-            feats.message = "Quadro vazio"
-            return feats
-
-        gray = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2GRAY) if frame_bgr.ndim == 3 else frame_bgr
-        k = int(p.get("blur_kernel", 5))
-        k = k + 1 if k % 2 == 0 else k
-        blurred = cv2.GaussianBlur(gray, (k, k), 0) if k > 1 else gray
-
+        gray = blurred
         mask = self._binarize(blurred)
         contours, hierarchy = cv2.findContours(mask, cv2.RETR_CCOMP, cv2.CHAIN_APPROX_NONE)
         if not contours or hierarchy is None:
@@ -314,27 +330,31 @@ class FlangeInspector:
         feats.message = "OK"
         return feats
 
-    def _measure_hub(self, gray: np.ndarray, feats: FlangeFeatures) -> None:
+    def _caliper(self, gray: np.ndarray, feats: FlangeFeatures, cx: float, cy: float):
+        """
+        Caliper radial a partir do centro (cx, cy): para cada grau, procura a
+        borda de maior gradiente entre o furo central e os furos de fixação.
+        Retorna (theta_graus, raio_px) ou None.
+        """
         outer = feats.outer
-        center = feats.bore if feats.bore is not None else outer
-        r_max_img = outer.r  # raio máximo amostrado no "desenrolamento"
-
-        # Faixa de busca: entre o furo central e os furos de fixação
-        r_lo = feats.bore.r * 1.20 if feats.bore is not None else 0.15 * outer.r
+        r_max_img = outer.r + np.hypot(cx - outer.cx, cy - outer.cy)
+        # Faixa de busca: fora do furo central (que pode estar excêntrico) ...
+        if feats.bore is not None:
+            r_lo = feats.bore.r * 1.20 + np.hypot(feats.bore.cx - cx, feats.bore.cy - cy)
+        else:
+            r_lo = 0.15 * outer.r
+        # ... e antes dos furos de fixação
         if feats.holes:
-            inner_hole_edge = min(
-                np.hypot(h.cx - center.cx, h.cy - center.cy) - h.r for h in feats.holes
-            )
-            r_hi = 0.95 * inner_hole_edge
+            r_hi = 0.95 * min(np.hypot(h.cx - cx, h.cy - cy) - h.r for h in feats.holes)
         else:
             r_hi = 0.85 * outer.r
         if r_hi <= r_lo + 3:
-            return
+            return None
 
         n_r = int(np.ceil(r_max_img))       # 1 coluna por pixel de raio
         n_theta = 360                       # 1 linha por grau
         polar = cv2.warpPolar(
-            gray.astype(np.float32), (n_r, n_theta), (center.cx, center.cy),
+            gray.astype(np.float32), (n_r, n_theta), (cx, cy),
             r_max_img, cv2.WARP_POLAR_LINEAR + cv2.INTER_LINEAR,
         )
         scale = r_max_img / n_r            # pixels de raio por coluna
@@ -342,14 +362,14 @@ class FlangeInspector:
         grad = np.abs(np.diff(polar, axis=1))      # gradiente radial
         sub = grad[:, c_lo:c_hi]
         if sub.shape[1] < 3:
-            return
+            return None
 
         idx = np.argmax(sub, axis=1)
         peak = sub[np.arange(n_theta), idx]
         valid = peak >= float(self.params.get("caliper_min_gradient", 12.0))
         valid &= (idx > 0) & (idx < sub.shape[1] - 1)
         if valid.sum() < 60:   # precisa de pelo menos 60° de borda visível
-            return
+            return None
 
         rows = np.arange(n_theta)[valid]
         i = idx[valid]
@@ -365,15 +385,42 @@ class FlangeInspector:
         med = np.median(radius)
         mad = np.median(np.abs(radius - med)) + 1e-6
         keep = np.abs(radius - med) < 6 * mad + 2.0
-        radius, theta = radius[keep], theta[keep]
-        if len(radius) < 60:
-            return
+        if keep.sum() < 60:
+            return None
+        return theta[keep], radius[keep]
 
+    def _measure_hub(self, gray: np.ndarray, feats: FlangeFeatures) -> None:
+        """
+        Mede o cubo (círculo) / hexágono em DUAS passadas:
+          1. caliper centrado no contorno EXTERNO -> pontos da borda;
+          2. o círculo ajustado a esses pontos dá o centro real do cubo, e o
+             caliper é refeito a partir dele.
+        Assim um furo central excêntrico não distorce a medida do hexágono.
+        """
+        cx, cy = feats.outer.cx, feats.outer.cy
+        res = None
+        for _ in range(2):
+            res = self._caliper(gray, feats, cx, cy)
+            if res is None:
+                return
+            theta, radius = res
+            t = np.deg2rad(theta)
+            pts = np.column_stack([cx + radius * np.cos(t), cy + radius * np.sin(t)])
+            circ = fit_circle_robust(pts)
+            if circ is None:
+                return
+            moved = np.hypot(circ.cx - cx, circ.cy - cy)
+            final_center = (cx, cy)
+            cx, cy = circ.cx, circ.cy
+            if moved < 0.2:
+                break
+        # resultado da última passada (relativo a final_center)
+        theta, radius = res
+        fcx, fcy = final_center
         t = np.deg2rad(theta)
-        xs = center.cx + radius * np.cos(t)
-        ys = center.cy + radius * np.sin(t)
-        feats.hub_points = np.column_stack([xs, ys])
+        feats.hub_points = np.column_stack([fcx + radius * np.cos(t), fcy + radius * np.sin(t)])
         feats.hub_circle = fit_circle_robust(feats.hub_points)
+        feats.hub_center = (fcx, fcy)
         feats.hub_roundness = float(np.std(radius) / max(np.mean(radius), 1e-6))
 
         across, phi, _ = fit_regular_hexagon(theta, radius)
@@ -387,6 +434,8 @@ class FlangeInspector:
         Combina as análises de N quadros tomando a MEDIANA de cada medida.
         Reduz o ruído do sensor da webcam e elimina quadros ruins.
         """
+        if list_feats and isinstance(list_feats[0], SideFeatures):
+            return SideInspector.median(list_feats)
         good = [f for f in list_feats if f.found]
         if not good:
             return list_feats[-1] if list_feats else FlangeFeatures(message="Sem quadros")
@@ -420,6 +469,7 @@ class FlangeInspector:
         out.hex_rotation_deg = base.hex_rotation_deg
         out.hub_roundness = med([f.hub_roundness for f in good])
         out.hub_points = base.hub_points
+        out.hub_center = base.hub_center
 
         # Furos: associa cada furo da base ao furo mais próximo nos outros quadros
         holes = []
@@ -445,6 +495,8 @@ class FlangeInspector:
         ``char_results`` (opcional) é a lista de CharacteristicResult; quando
         fornecida, as cores indicam OK (verde) / NOK (vermelho).
         """
+        if getattr(feats, "view", "") == "lateral":
+            return SideInspector.draw(frame_bgr, feats, ppm, char_results)
         img = frame_bgr.copy()
         if img.ndim == 2:
             img = cv2.cvtColor(img, cv2.COLOR_GRAY2BGR)
@@ -491,7 +543,7 @@ class FlangeInspector:
         if feats.hub_points is not None:
             for x, y in feats.hub_points[::3]:
                 cv2.circle(img, (int(x), int(y)), 1, MAG, -1)
-            ref = feats.bore or o
+            hc = feats.hub_center or (o.cx, o.cy)
             if stage == "fresa" and feats.hex_across_flats is not None:
                 a = feats.hex_across_flats / 2.0
                 rc = a / np.cos(np.deg2rad(30))
@@ -499,11 +551,11 @@ class FlangeInspector:
                 for k in range(6):
                     # vértices em δ = ±30°, ou seja, θ = φ + 60°·k
                     ang = np.deg2rad(feats.hex_rotation_deg + 60 * k)
-                    pts.append([ref.cx + rc * np.cos(ang), ref.cy + rc * np.sin(ang)])
+                    pts.append([hc[0] + rc * np.cos(ang), hc[1] + rc * np.sin(ang)])
                 pts = (np.array(pts) * S).astype(np.int32)
                 cv2.polylines(img, [pts], True, col("hexagono_entre_faces"), 2, cv2.LINE_AA, shift=4)
                 cv2.putText(img, f"Hex {fmt(feats.hex_across_flats)}",
-                            (int(ref.cx - rc), int(ref.cy + rc) + 18),
+                            (int(hc[0] - rc), int(hc[1] + rc) + 18),
                             cv2.FONT_HERSHEY_SIMPLEX, 0.5, col("hexagono_entre_faces"), 1, cv2.LINE_AA)
             elif feats.hub_circle is not None:
                 hcirc = feats.hub_circle

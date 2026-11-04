@@ -26,7 +26,7 @@ from PySide6.QtCore import QTimer
 from controllers.camera_discovery import resolve_camera_config, scan_cameras
 from controllers.camera_thread import CameraThread, bgr_to_qimage
 from controllers.modbus_controller import ModbusController
-from models.config_model import CHARACTERISTICS, REGISTER_ORDER, STAGES, ConfigModel
+from models.config_model import CHARACTERISTICS, REGISTER_ORDER, STAGE_VIEW, STAGES, ConfigModel
 from models.flange_inspector import FlangeInspector
 from models.history_model import HistoryModel
 from models.inspection_flow_model import INPUT_TEXT, STATE_TEXT, FlowState, InspectionFlowModel
@@ -53,6 +53,7 @@ class MainController:
         self._last_result: InspectionResult = None
         self._busy_tags = set()             # pedidos de análise em andamento
         self._camera_name_ok = True
+        self._camera_key = None             # (fonte, nome) da câmera aberta
 
         # Timeout de inspeção (câmera travada, peça não chega etc.)
         self._timeout = QTimer()
@@ -73,7 +74,7 @@ class MainController:
         v.reset_clicked.connect(self.reset_fault)
         v.save_image_clicked.connect(self.save_snapshot)
         v.simulate_signal.connect(self._on_simulate)
-        v.live_stage_changed.connect(lambda st: self.camera and self.camera.set_live_stage(st))
+        v.live_stage_changed.connect(self._ensure_camera)
 
         # ---- Model (flow) -> Controller
         self.flow.on_state_changed.append(self._on_flow_state)
@@ -83,23 +84,56 @@ class MainController:
         self.flow.on_reset.append(self._on_flow_reset)
 
         # ---- Inicialização
-        self.view.set_calibration_status(self.measurement.pixels_per_mm)
+        self.view.set_calibration_status(self.measurement.ppm)
         self._start_camera()
         self._start_modbus()
         self._on_flow_state(self.flow.state)
         self.view.append_log("Sistema iniciado.")
-        if not self.measurement.is_calibrated():
-            self.view.append_log("ATENÇÃO: sistema não calibrado — use o botão 'Calibração'.")
+        for st, text in STAGES.items():
+            if not self.measurement.is_calibrated(st):
+                self.view.append_log(f"ATENÇÃO: etapa '{text}' não calibrada — use o botão 'Calibração'.")
 
     # ============================================================ threads
-    def _start_camera(self):
-        cam_cfg, msg, name_ok = resolve_camera_config(self.config.section("camera"))
+    # ---- câmera por etapa -------------------------------------------------
+    def _camera_cfg_for(self, stage: str) -> dict:
+        """Configuração da câmera da etapa. A fresa pode ter câmera própria."""
+        cfg = dict(self.config.section("camera"))
+        if stage == "fresa":
+            fsrc = str(cfg.get("fresa_source", "")).strip()
+            fname = str(cfg.get("fresa_device_name", "")).strip()
+            if fsrc or fname:
+                cfg["source"] = fsrc or cfg["source"]
+                cfg["device_name"] = fname
+        return cfg
+
+    def _key_for(self, stage: str):
+        c = self._camera_cfg_for(stage)
+        return (str(c.get("source")), str(c.get("device_name", "")))
+
+    def _ensure_camera(self, stage: str) -> None:
+        """Garante que a câmera aberta é a da etapa (troca se for diferente)."""
+        if not stage:
+            return
+        if self.camera is not None and self._camera_key == self._key_for(stage):
+            self.camera.set_live_stage(stage)
+            return
+        if self.camera is not None:
+            self.view.append_log(f"Trocando para a câmera da etapa '{STAGES[stage]}'...")
+            self.camera.stop()
+            self.camera = None
+            self._busy_tags.clear()
+        self._start_camera(stage)
+
+    def _start_camera(self, stage: str = None):
+        stage = stage or self.flow.current_stage or "torno"
+        cam_cfg, msg, name_ok = resolve_camera_config(self._camera_cfg_for(stage))
         if msg:
             self.view.append_log(msg)
         self._camera_name_ok = name_ok
+        self._camera_key = self._key_for(stage)
         self.camera = CameraThread(cam_cfg, self.config.section("processing"))
-        self.camera.set_ppm(self.measurement.pixels_per_mm)
-        self.camera.set_live_stage(self.flow.current_stage or "torno")
+        self.camera.set_ppm(self.measurement.ppm)
+        self.camera.set_live_stage(stage)
         self.camera.frame_ready.connect(self.view.display_frame)
         self.camera.analysis_ready.connect(self._on_analysis_ready)
         self.camera.status_changed.connect(self._on_camera_status)
@@ -172,8 +206,7 @@ class MainController:
         stage = self.flow.current_stage
         if stage:
             self.view.set_stage_selector(stage)
-            if self.camera is not None:
-                self.camera.set_live_stage(stage)
+            self._ensure_camera(stage)
         expected = self.flow.expected_inputs()
         nxt = [INPUT_TEXT[n] for n in expected if n != "reset_falha"]
         if state in INSPECTING:
@@ -195,13 +228,14 @@ class MainController:
         self._push_outputs()
 
     def _on_flow_request_inspection(self, stage: str):
-        if not self.measurement.is_calibrated():
+        if not self.measurement.is_calibrated(stage):
             # Erro de configuração não deve refugar uma peça boa -> FALHA
-            self.flow.fault("Sistema NÃO calibrado — use o botão 'Calibração'")
+            self.flow.fault(f"Etapa '{STAGES[stage]}' NÃO calibrada — use o botão 'Calibração'")
             return
+        self._ensure_camera(stage)
         n = int(self.config.section("processing").get("frames_per_inspection", 7))
         timeout_s = float(self.config.section("processing").get("inspection_timeout_s", 10))
-        self._request(f"auto:{stage}", n)
+        self._request(f"auto:{stage}", n, STAGE_VIEW[stage])
         self._timeout.start(int(timeout_s * 1000))
 
     def _on_inspection_timeout(self):
@@ -222,11 +256,11 @@ class MainController:
         self.view.set_result("aguardando", "AGUARDANDO", "Sistema resetado")
 
     # ============================================================ visão
-    def _request(self, tag: str, n_frames: int) -> bool:
+    def _request(self, tag: str, n_frames: int, view: str) -> bool:
         if self.camera is None:
             return False
         self._busy_tags.add(tag)
-        self.camera.request_analysis(tag, n_frames)
+        self.camera.request_analysis(tag, n_frames, view)
         return True
 
     def _on_camera_status(self, ok: bool, msg: str):
@@ -239,7 +273,7 @@ class MainController:
 
     def _on_analysis_ready(self, tag: str, frame, feats):
         self._busy_tags.discard(tag)
-        if tag == "calib":
+        if tag.startswith("calib"):
             self._finish_calibration(feats)
             return
         origin, stage = tag.split(":", 1)
@@ -253,7 +287,7 @@ class MainController:
 
         tol = self.config.section("tolerances")[stage]
         result = self.measurement.evaluate(feats, stage, tol)
-        overlay = FlangeInspector.draw_overlay(frame, feats, stage, self.measurement.pixels_per_mm,
+        overlay = FlangeInspector.draw_overlay(frame, feats, stage, self.measurement.pixels_per_mm(stage),
                                                result.characteristics)
         self._last_result = result
 
@@ -287,15 +321,16 @@ class MainController:
         if self.flow.state in INSPECTING or self._busy_tags:
             self.view.show_status("Inspeção manual ignorada: já existe uma análise em andamento.", "warn")
             return
-        if not self.measurement.is_calibrated():
+        if not self.measurement.is_calibrated(stage):
             self.view.show_message("Inspeção manual",
-                                   "O sistema ainda NÃO está calibrado.\n\n"
+                                   f"A etapa '{STAGES[stage]}' ainda NÃO está calibrada.\n\n"
                                    "Clique em 'Calibração', posicione a peça-padrão e meça a "
                                    "referência (ou digite a escala px/mm) antes de inspecionar.", True)
             return
         n = int(self.config.section("processing").get("frames_per_inspection", 7))
         self.view.set_result("inspecionando", "INSPECIONANDO", f"[MANUAL] {STAGES[stage]}")
-        self._request(f"manual:{stage}", n)
+        self._ensure_camera(stage)
+        self._request(f"manual:{stage}", n, STAGE_VIEW[stage])
 
     def save_snapshot(self):
         if self.camera is None or self.camera.last_frame() is None:
@@ -308,40 +343,48 @@ class MainController:
     # ============================================================ calibração
     def open_calibration(self):
         cal = self.config.section("calibration")
-        dlg = CalibrationDialog(self.measurement.pixels_per_mm, cal["reference_diameter_mm"], self.view)
+        refs = {st: cal[st].get("reference_mm", 60.0) for st in STAGES}
+        initial = self.flow.current_stage or "torno"
+        dlg = CalibrationDialog(self.measurement.ppm, refs, STAGES, STAGE_VIEW, initial, self.view)
+        dlg.stage_changed.connect(self._ensure_camera)          # mostra a câmera/vista da etapa
         dlg.measure_requested.connect(self._start_calibration_measure)
         dlg.apply_requested.connect(self._apply_calibration)
         self._calib_dialog = dlg
         dlg.exec()
         self._calib_dialog = None
+        if self.flow.current_stage:
+            self._ensure_camera(self.flow.current_stage)          # volta à etapa do fluxo
 
-    def _start_calibration_measure(self, ref_mm: float):
+    def _start_calibration_measure(self, stage: str, ref_mm: float):
         n = max(10, int(self.config.section("processing").get("frames_per_inspection", 7)))
-        if not self._request("calib", n) and self._calib_dialog:
+        self._calib_stage = stage
+        self._ensure_camera(stage)
+        if not self._request(f"calib:{stage}", n, STAGE_VIEW[stage]) and self._calib_dialog:
             self._calib_dialog.show_measurement(0, 0, "câmera indisponível")
 
     def _finish_calibration(self, feats):
         if self._calib_dialog is None:
             return
-        if not feats.found or feats.outer is None:
+        if not feats.found:
             self._calib_dialog.show_measurement(0, 0, feats.message or "referência não encontrada")
             return
-        ref = self._calib_dialog.reference_mm()
-        ppm = self.measurement.compute_ppm(feats.outer.d, ref)
-        self._calib_dialog.show_measurement(feats.outer.d, ppm)
+        # lateral: largura do retângulo maior | superior: Ø externo
+        measured = feats.flange_w if getattr(feats, "view", "") == "lateral" else feats.outer.d
+        ppm = self.measurement.compute_ppm(measured, self._calib_dialog.reference_mm())
+        self._calib_dialog.show_measurement(measured, ppm)
 
-    def _apply_calibration(self, ppm: float):
-        self.measurement.set_calibration(ppm)
-        cal = self.config.section("calibration")
+    def _apply_calibration(self, stage: str, ppm: float):
+        self.measurement.set_calibration(stage, ppm)
+        cal = self.config.section("calibration")[stage]
         cal["pixels_per_mm"] = ppm
         if self._calib_dialog is not None:
-            cal["reference_diameter_mm"] = self._calib_dialog.reference_mm()
+            cal["reference_mm"] = self._calib_dialog.reference_mm()
         cal["date"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         self.config.save()
         if self.camera is not None:
-            self.camera.set_ppm(ppm)
-        self.view.set_calibration_status(ppm)
-        self.view.append_log(f"Calibração aplicada: {ppm:.4f} px/mm")
+            self.camera.set_ppm(self.measurement.ppm)
+        self.view.set_calibration_status(self.measurement.ppm)
+        self.view.append_log(f"Calibração '{STAGES[stage]}' aplicada: {ppm:.4f} px/mm")
 
     # ============================================================ configurações
     def open_settings(self):

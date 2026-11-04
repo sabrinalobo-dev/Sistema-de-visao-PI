@@ -197,7 +197,7 @@ class Simulator(QWidget):
             on = bool(outs and outs.get(name))
             c = colors.get(name, "#1f9d55") if on else "#888"
             led.setStyleSheet(f"color: {c}; font-weight: {'700' if on else '400'};")
-        regs = self.link.read_regs(self.reg_base, 19)
+        regs = self.link.read_regs(self.reg_base, 25)
         self.lbl_regs.setText("sem comunicação" if outs is None else f"registers: {regs}")
 
     def start_auto(self):

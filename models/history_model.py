@@ -49,13 +49,18 @@ class HistoryModel:
             img_path = self.save_image(overlay_bgr, f"{result.stage}_{status}", ts)
 
         values = {c.key: c.value for c in result.characteristics}
+        header = ["data_hora", "origem", "etapa", "resultado", "mensagem", *REGISTER_ORDER, "imagem"]
         path = self._csv_path(ts)
+        if os.path.exists(path):
+            # arquivo do dia criado por uma versão anterior (colunas diferentes)?
+            with open(path, encoding="utf-8") as f:
+                if f.readline().strip() != ";".join(header):
+                    path = path.replace(".csv", "_v2.csv")
         new_file = not os.path.exists(path)
         with open(path, "a", newline="", encoding="utf-8") as f:
             w = csv.writer(f, delimiter=";")
             if new_file:
-                w.writerow(["data_hora", "origem", "etapa", "resultado", "mensagem",
-                            *REGISTER_ORDER, "imagem"])
+                w.writerow(header)
             w.writerow([
                 ts.strftime("%Y-%m-%d %H:%M:%S"), origin, result.stage,
                 "APROVADO" if result.approved else "REPROVADO", result.message,

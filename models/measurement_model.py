@@ -1,19 +1,23 @@
 """
 Model de metrologia.
 
-- Guarda a calibração (pixels por milímetro).
-- Converte as medidas brutas (pixels) do FlangeInspector para mm.
-- Compara cada característica com a tolerância da etapa (torno / fresa)
-  e decide APROVADO / REPROVADO.
+- Guarda a calibração (pixels por milímetro) SEPARADA POR ETAPA:
+  a vista lateral (torno) e a superior (fresa) ficam a distâncias diferentes
+  da câmera, então cada uma tem a sua escala.
+- Converte as medidas brutas (pixels) dos inspetores para mm.
+- Compara cada característica com a tolerância da etapa e decide
+  APROVADO / REPROVADO.
 
 Python puro (sem Qt).
 """
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import List, Optional
+from typing import Dict, List, Optional
 
-from models.config_model import CHARACTERISTICS
-from models.flange_inspector import FlangeFeatures
+from models.config_model import CHARACTERISTICS, STAGES
+
+PX_KEYS_ANGLE = {"erro_passo_angular"}      # já em graus
+PX_KEYS_COUNT = {"quantidade_furos"}        # contagem (sem unidade)
 
 
 @dataclass
@@ -44,67 +48,71 @@ class InspectionResult:
     message: str
     characteristics: List[CharacteristicResult] = field(default_factory=list)
     timestamp: datetime = field(default_factory=datetime.now)
-    features: Optional[FlangeFeatures] = None
+    features: object = None
 
     def failed_items(self) -> List[str]:
         return [c.label for c in self.characteristics if c.enabled and not c.ok]
 
 
 class MeasurementModel:
-    def __init__(self, pixels_per_mm: float = 0.0, reference_size_mm: float = 60.0):
-        self.pixels_per_mm: float = float(pixels_per_mm)
-        self.reference_size_mm: float = float(reference_size_mm)
+    def __init__(self, ppm_by_stage: Optional[Dict[str, float]] = None):
+        self.ppm: Dict[str, float] = {s: 0.0 for s in STAGES}
+        for s, v in (ppm_by_stage or {}).items():
+            self.set_calibration(s, v)
 
     # ------------------------------------------------------------ calibração
-    def set_calibration(self, pixels_per_mm: float) -> None:
-        self.pixels_per_mm = float(pixels_per_mm) if pixels_per_mm > 0 else 0.0
+    def set_calibration(self, stage: str, pixels_per_mm: float) -> None:
+        self.ppm[stage] = float(pixels_per_mm) if pixels_per_mm and pixels_per_mm > 0 else 0.0
 
-    def is_calibrated(self) -> bool:
-        return self.pixels_per_mm > 0.0
+    def pixels_per_mm(self, stage: str) -> float:
+        return self.ppm.get(stage, 0.0)
 
-    def compute_ppm(self, measured_px: float, real_mm: float) -> float:
-        """Escala = diâmetro medido (px) / diâmetro real da referência (mm)."""
+    def is_calibrated(self, stage: Optional[str] = None) -> bool:
+        if stage is None:
+            return all(v > 0 for v in self.ppm.values())
+        return self.ppm.get(stage, 0.0) > 0.0
+
+    @staticmethod
+    def compute_ppm(measured_px: float, real_mm: float) -> float:
+        """Escala = dimensão medida (px) / dimensão real da referência (mm)."""
         if real_mm <= 0 or measured_px <= 0:
             return 0.0
         return measured_px / real_mm
 
-    def px_to_mm(self, px: Optional[float]) -> Optional[float]:
-        if px is None or not self.is_calibrated():
+    def px_to_mm(self, px: Optional[float], stage: str) -> Optional[float]:
+        ppm = self.ppm.get(stage, 0.0)
+        if px is None or ppm <= 0:
             return None
-        return float(px) / self.pixels_per_mm
+        return float(px) / ppm
 
     # ------------------------------------------------------------ avaliação
-    def to_mm_dict(self, feats: FlangeFeatures) -> dict:
-        """Converte as medidas da peça para unidades de engenharia."""
+    def to_mm_dict(self, feats, stage: str) -> dict:
+        """Converte as medidas (pixels) para unidades de engenharia."""
         px = feats.to_px_dict()
-        holes_mm = [self.px_to_mm(d) for d in px["furos_d"]]
-        return {
-            "diametro_externo": self.px_to_mm(px["diametro_externo"]),
-            "diametro_furo_central": self.px_to_mm(px["diametro_furo_central"]),
-            "diametro_cubo": self.px_to_mm(px["diametro_cubo"]),
-            "concentricidade": self.px_to_mm(px["concentricidade"]),
-            "hexagono_entre_faces": self.px_to_mm(px["hexagono_entre_faces"]),
-            "quantidade_furos": px["quantidade_furos"],
-            "furos_mm": [h for h in holes_mm if h is not None],
-            "diametro_primitivo": self.px_to_mm(px["diametro_primitivo"]),
-            "erro_passo_angular": px["erro_passo_angular"],   # já em graus
-        }
+        out = {}
+        for key, val in px.items():
+            if key == "furos_d":
+                out["furos_mm"] = [d for d in (self.px_to_mm(v, stage) for v in val) if d is not None]
+            elif key in PX_KEYS_ANGLE or key in PX_KEYS_COUNT:
+                out[key] = val
+            else:
+                out[key] = self.px_to_mm(val, stage)
+        return out
 
-    def evaluate(self, feats: FlangeFeatures, stage: str, tolerances: dict) -> InspectionResult:
+    def evaluate(self, feats, stage: str, tolerances: dict) -> InspectionResult:
         """
-        Gera o resultado completo de uma inspeção.
-
-        ``tolerances`` é o dicionário da etapa, por exemplo
-        ``config["tolerances"]["torno"]``.
+        Gera o resultado completo de uma inspeção. ``tolerances`` é o
+        dicionário da etapa, por exemplo ``config["tolerances"]["torno"]``.
         """
-        if not self.is_calibrated():
+        if not self.is_calibrated(stage):
             return InspectionResult(stage, False, feats.found,
-                                    "Sistema NÃO calibrado", [], features=feats)
+                                    f"Etapa '{STAGES.get(stage, stage)}' NÃO calibrada", [],
+                                    features=feats)
         if not feats.found:
             return InspectionResult(stage, False, False,
                                     feats.message or "Peça não detectada", [], features=feats)
 
-        values = self.to_mm_dict(feats)
+        values = self.to_mm_dict(feats, stage)
         results: List[CharacteristicResult] = []
 
         for key, tol in tolerances.items():
@@ -116,7 +124,7 @@ class MeasurementModel:
 
             if key == "diametro_furos":
                 # Cada furo precisa estar na tolerância; mostra o pior caso
-                holes = values["furos_mm"]
+                holes = values.get("furos_mm", [])
                 if holes:
                     value = max(holes, key=lambda d: abs(d - nominal))
                     ok = all(lower <= d <= upper for d in holes)

@@ -117,6 +117,21 @@ class SettingsDialog(QDialog):
                            "e usa o índice dela — não importa a porta USB. O índice só é usado se "
                            "o nome não for encontrado. Para testar sem câmera, informe o caminho "
                            "de uma imagem (.png/.jpg) ou vídeo."))
+        # --- câmera opcional da etapa fresa (vista superior)
+        f.addRow("", _help("ETAPA TORNO usa a câmera acima (vista LATERAL). Se a vista SUPERIOR "
+                           "(etapa fresa) tiver uma SEGUNDA câmera, preencha abaixo; vazio = mesma câmera."))
+        fsrc = QLineEdit(str(c.get("fresa_source", "")))
+        fsrc.setPlaceholderText("vazio = mesma câmera")
+        fbtn = QPushButton("Arquivo...")
+        fbtn.clicked.connect(lambda: self._browse(fsrc))
+        frow = QHBoxLayout()
+        frow.addWidget(fsrc, 1)
+        frow.addWidget(fbtn)
+        self._w[("camera", "fresa_source")] = fsrc
+        f.addRow("Fresa — índice ou arquivo:", frow)
+        fname = QLineEdit(str(c.get("fresa_device_name", "")))
+        fname.setPlaceholderText("vazio = mesma câmera")
+        self._add(f, "camera", "fresa_device_name", "Fresa — nome da câmera:", fname)
         self._add(f, "camera", "backend", "Backend:", _combo(["auto", "dshow", "msmf", "v4l2"], c["backend"]))
         self._add(f, "camera", "width", "Largura (px):", _spin(c["width"], 160, 1920, 16))
         self._add(f, "camera", "height", "Altura (px):", _spin(c["height"], 120, 1080, 16))

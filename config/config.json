@@ -2,6 +2,8 @@
     "camera": {
         "source": "0",
         "device_name": "C270",
+        "fresa_source": "",
+        "fresa_device_name": "",
         "backend": "auto",
         "width": 1280,
         "height": 720,
@@ -25,9 +27,16 @@
         "inspection_timeout_s": 10.0
     },
     "calibration": {
-        "pixels_per_mm": 0.0,
-        "reference_diameter_mm": 60.0,
-        "date": ""
+        "torno": {
+            "pixels_per_mm": 0.0,
+            "reference_mm": 60.0,
+            "date": ""
+        },
+        "fresa": {
+            "pixels_per_mm": 0.0,
+            "reference_mm": 60.0,
+            "date": ""
+        }
     },
     "modbus": {
         "mode": "simulacao",
@@ -57,25 +66,37 @@
     },
     "tolerances": {
         "torno": {
-            "diametro_externo": {
+            "largura_flange": {
                 "enabled": true,
                 "nominal": 60.0,
                 "tol_inf": -0.2,
                 "tol_sup": 0.2
             },
-            "diametro_furo_central": {
+            "altura_flange": {
                 "enabled": true,
-                "nominal": 12.0,
-                "tol_inf": -0.1,
+                "nominal": 8.0,
+                "tol_inf": -0.15,
                 "tol_sup": 0.15
             },
-            "diametro_cubo": {
+            "largura_cubo": {
                 "enabled": true,
                 "nominal": 30.0,
                 "tol_inf": -0.2,
                 "tol_sup": 0.2
             },
-            "concentricidade": {
+            "altura_cubo": {
+                "enabled": true,
+                "nominal": 10.0,
+                "tol_inf": -0.15,
+                "tol_sup": 0.15
+            },
+            "altura_total": {
+                "enabled": true,
+                "nominal": 18.0,
+                "tol_inf": -0.2,
+                "tol_sup": 0.2
+            },
+            "desalinhamento_cubo": {
                 "enabled": true,
                 "nominal": 0.0,
                 "tol_inf": 0.0,
@@ -94,6 +115,12 @@
                 "nominal": 12.0,
                 "tol_inf": -0.1,
                 "tol_sup": 0.15
+            },
+            "concentricidade": {
+                "enabled": true,
+                "nominal": 0.0,
+                "tol_inf": 0.0,
+                "tol_sup": 0.3
             },
             "hexagono_entre_faces": {
                 "enabled": true,

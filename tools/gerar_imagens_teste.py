@@ -9,8 +9,9 @@ Uso:
 
 Depois, em Configurações > Câmera, coloque como fonte o caminho de uma
 dessas imagens (ex.: imagens_teste/fresa_ok.png).
-Para calibrar use imagens_teste/referencia.png com Ø de referência = 60 mm
-(ou o valor de --ref).
+Para calibrar use, com referência = 60 mm (ou o valor de --ref):
+  - etapa Torno (vista lateral):    imagens_teste/referencia_lateral.png
+  - etapa Fresa (vista superior):   imagens_teste/referencia_superior.png
 """
 import argparse
 import os
@@ -54,18 +55,57 @@ def _draw_flange(ppm, outer_d, bore_d, hub_d=None, hex_af=None, hex_rot=0.0,
     return cv2.cvtColor(img, cv2.COLOR_GRAY2BGR)
 
 
+def _draw_side(ppm, flange_w=60.0, flange_h=8.0, hub_w=30.0, hub_h=10.0, hub_offset=0.0,
+               angle_deg=0.0, hub_on_top=True, size=(1280, 720), noise=3.0, seed=1):
+    """
+    Vista LATERAL com luz de fundo (backlight): fundo claro, silhueta escura
+    formada por 2 retângulos (flange + cubo).
+    """
+    W, H = size
+    big = np.full((H * SS, W * SS), 225, np.uint8)
+    k = ppm * SS
+    cx, cy = W * SS / 2 + 11.3, H * SS / 2 + 5.9
+    total = flange_h + hub_h
+    sign = 1 if hub_on_top else -1
+    # y do ombro, com a peça centralizada verticalmente
+    y_base = cy + sign * total / 2 * k          # face livre da flange
+    y_sh = y_base - sign * flange_h * k          # ombro
+    y_top = y_sh - sign * hub_h * k              # topo do cubo
+    rects = [
+        (cx - flange_w / 2 * k, cx + flange_w / 2 * k, y_base, y_sh),
+        (cx + hub_offset * k - hub_w / 2 * k, cx + hub_offset * k + hub_w / 2 * k, y_sh, y_top),
+    ]
+    rot = cv2.getRotationMatrix2D((cx, cy), angle_deg, 1.0)
+    for x0, x1, ya, yb in rects:
+        pts = np.array([[x0, ya], [x1, ya], [x1, yb], [x0, yb]], np.float64)
+        pts = (rot[:, :2] @ pts.T).T + rot[:, 2]
+        cv2.fillPoly(big, [np.round(pts).astype(np.int32)], 25)
+    img = cv2.resize(big, (W, H), interpolation=cv2.INTER_AREA)
+    img = cv2.GaussianBlur(img, (3, 3), 0.8)
+    rng = np.random.default_rng(seed)
+    img = np.clip(img.astype(np.float32) + rng.normal(0, noise, img.shape), 0, 255).astype(np.uint8)
+    return cv2.cvtColor(img, cv2.COLOR_GRAY2BGR)
+
+
 def generate(out_dir="imagens_teste", ppm=10.0, ref=60.0):
     os.makedirs(out_dir, exist_ok=True)
     nominal = dict(outer_d=60.0, bore_d=12.0)
     imgs = {
-        # Disco de referência para calibração (Ø conhecido)
-        "referencia": _draw_flange(ppm, ref, 12.0, hub_d=30.0),
-        # Após o torno
-        "torno_ok": _draw_flange(ppm, **nominal, hub_d=30.0),
-        "torno_nok_cubo": _draw_flange(ppm, **nominal, hub_d=31.0),
-        "torno_nok_excentrico": _draw_flange(ppm, **nominal, hub_d=30.0, bore_offset=(0.4, 0.2)),
-        # Após a fresadora
+        # Referências para calibração: topo (Ø conhecido) e lateral (largura conhecida)
+        "referencia_superior": _draw_flange(ppm, ref, 12.0, hub_d=30.0),
+        "referencia_lateral": _draw_side(ppm, flange_w=ref),
+        # Após o torno — VISTA LATERAL (2 retângulos)
+        "torno_ok": _draw_side(ppm),
+        "torno_ok_inclinada": _draw_side(ppm, angle_deg=2.0, seed=4),
+        "torno_ok_invertida": _draw_side(ppm, hub_on_top=False, seed=5),
+        "torno_nok_cubo": _draw_side(ppm, hub_w=31.0),
+        "torno_nok_espessura": _draw_side(ppm, flange_h=8.6),
+        "torno_nok_altura_cubo": _draw_side(ppm, hub_h=10.5),
+        "torno_nok_desalinhado": _draw_side(ppm, hub_offset=0.6),
+        # Após a fresadora — VISTA SUPERIOR
         "fresa_ok": _draw_flange(ppm, **nominal, hex_af=26.0, hex_rot=0.0, holes_d=5.0, pcd=46.0),
+        "fresa_nok_excentrico": _draw_flange(ppm, **nominal, hex_af=26.0, holes_d=5.0, pcd=46.0,
+                                             bore_offset=(0.4, 0.2)),
         "fresa_nok_furo": _draw_flange(ppm, **nominal, hex_af=26.0, holes_d=[5, 5, 5, 5.6, 5, 5], pcd=46.0),
         "fresa_nok_faltando_furo": _draw_flange(ppm, **nominal, hex_af=26.0, holes_d=5.0, pcd=46.0, n_holes=5),
         "fresa_nok_hexagono": _draw_flange(ppm, **nominal, hex_af=27.0, hex_rot=12.0, holes_d=5.0, pcd=46.0),

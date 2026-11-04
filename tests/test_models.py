@@ -15,8 +15,8 @@ sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.join(ROOT, "tools"))
 
 from gerar_imagens_teste import generate  # noqa: E402
-from models import (ConfigModel, FlangeInspector, FlowState, InspectionFlowModel,  # noqa: E402
-                    MeasurementModel)
+from models import (STAGE_VIEW, ConfigModel, FlangeInspector, FlowState,  # noqa: E402
+                    InspectionFlowModel, MeasurementModel)
 
 PPM = 10.0
 
@@ -28,22 +28,27 @@ class TestInspector(unittest.TestCase):
         cls.imgs = generate(cls.tmp, ppm=PPM)
         cls.cfg = ConfigModel(os.path.join(cls.tmp, "cfg.json"))
         cls.ins = FlangeInspector(cls.cfg.section("processing"))
-        cls.mm = MeasurementModel(PPM)
+        cls.mm = MeasurementModel({"torno": PPM, "fresa": PPM})
 
     def run_case(self, name):
         stage = name.split("_")[0]
-        feats = self.ins.analyze(cv2.imread(self.imgs[name]))
+        feats = self.ins.analyze(cv2.imread(self.imgs[name]), STAGE_VIEW[stage])
         return self.mm.evaluate(feats, stage, self.cfg.section("tolerances")[stage])
 
     def value(self, res, key):
         return next(c.value for c in res.characteristics if c.key == key)
 
-    def test_torno_ok_accuracy(self):
-        r = self.run_case("torno_ok")
-        self.assertTrue(r.approved, r.message)
-        self.assertAlmostEqual(self.value(r, "diametro_externo"), 60.0, delta=0.05)
-        self.assertAlmostEqual(self.value(r, "diametro_furo_central"), 12.0, delta=0.05)
-        self.assertAlmostEqual(self.value(r, "diametro_cubo"), 30.0, delta=0.05)
+    def test_torno_side_accuracy(self):
+        for name in ("torno_ok", "torno_ok_inclinada", "torno_ok_invertida"):
+            with self.subTest(name=name):
+                r = self.run_case(name)
+                self.assertTrue(r.approved, r.message)
+                self.assertAlmostEqual(self.value(r, "largura_flange"), 60.0, delta=0.05)
+                self.assertAlmostEqual(self.value(r, "altura_flange"), 8.0, delta=0.05)
+                self.assertAlmostEqual(self.value(r, "largura_cubo"), 30.0, delta=0.05)
+                self.assertAlmostEqual(self.value(r, "altura_cubo"), 10.0, delta=0.05)
+                self.assertAlmostEqual(self.value(r, "altura_total"), 18.0, delta=0.05)
+                self.assertLess(self.value(r, "desalinhamento_cubo"), 0.06)
 
     def test_fresa_ok_accuracy(self):
         r = self.run_case("fresa_ok")
@@ -51,11 +56,17 @@ class TestInspector(unittest.TestCase):
         self.assertAlmostEqual(self.value(r, "hexagono_entre_faces"), 26.0, delta=0.05)
         self.assertAlmostEqual(self.value(r, "diametro_primitivo"), 46.0, delta=0.05)
         self.assertEqual(self.value(r, "quantidade_furos"), 6)
+        self.assertAlmostEqual(self.value(r, "diametro_externo"), 60.0, delta=0.05)
+        self.assertAlmostEqual(self.value(r, "diametro_furo_central"), 12.0, delta=0.05)
 
     def test_rejections(self):
         expected = {
-            "torno_nok_cubo": "diametro_cubo",
-            "torno_nok_excentrico": "concentricidade",
+            "torno_nok_cubo": "largura_cubo",
+            # espessura/altura do cubo errada também muda a ALTURA TOTAL
+            "torno_nok_espessura": ["altura_flange", "altura_total"],
+            "torno_nok_altura_cubo": ["altura_cubo", "altura_total"],
+            "torno_nok_desalinhado": "desalinhamento_cubo",
+            "fresa_nok_excentrico": "concentricidade",
             "fresa_nok_furo": "diametro_furos",
             "fresa_nok_faltando_furo": "quantidade_furos",
             "fresa_nok_hexagono": "hexagono_entre_faces",
@@ -66,24 +77,41 @@ class TestInspector(unittest.TestCase):
                 r = self.run_case(name)
                 self.assertFalse(r.approved)
                 failed = [c.key for c in r.characteristics if c.enabled and not c.ok]
-                self.assertEqual(failed, [key])
+                self.assertEqual(failed, key if isinstance(key, list) else [key])
 
     def test_no_part(self):
         import numpy as np
-        feats = self.ins.analyze(np.full((720, 1280, 3), 35, np.uint8))
-        self.assertFalse(feats.found)
-        r = self.mm.evaluate(feats, "torno", self.cfg.section("tolerances")["torno"])
-        self.assertFalse(r.approved)
+        for view, stage in (("superior", "fresa"), ("lateral", "torno")):
+            with self.subTest(view=view):
+                feats = self.ins.analyze(np.full((720, 1280, 3), 35, np.uint8), view)
+                self.assertFalse(feats.found)
+                r = self.mm.evaluate(feats, stage, self.cfg.section("tolerances")[stage])
+                self.assertFalse(r.approved)
 
-    def test_not_calibrated_rejects(self):
-        feats = self.ins.analyze(cv2.imread(self.imgs["torno_ok"]))
-        r = MeasurementModel(0.0).evaluate(feats, "torno", self.cfg.section("tolerances")["torno"])
+    def test_not_calibrated_per_stage(self):
+        feats = self.ins.analyze(cv2.imread(self.imgs["torno_ok"]), "lateral")
+        mm = MeasurementModel({"fresa": PPM})          # só a fresa calibrada
+        r = mm.evaluate(feats, "torno", self.cfg.section("tolerances")["torno"])
         self.assertFalse(r.approved)
+        self.assertIn("NÃO calibrada", r.message)
 
-    def test_calibration(self):
-        feats = self.ins.analyze(cv2.imread(self.imgs["referencia"]))
-        ppm = self.mm.compute_ppm(feats.outer.d, 60.0)
-        self.assertAlmostEqual(ppm, PPM, delta=0.01)
+    def test_calibration_both_views(self):
+        top = self.ins.analyze(cv2.imread(self.imgs["referencia_superior"]), "superior")
+        side = self.ins.analyze(cv2.imread(self.imgs["referencia_lateral"]), "lateral")
+        self.assertAlmostEqual(self.mm.compute_ppm(top.outer.d, 60.0), PPM, delta=0.01)
+        self.assertAlmostEqual(self.mm.compute_ppm(side.flange_w, 60.0), PPM, delta=0.01)
+
+    def test_config_migration(self):
+        import json
+        path = os.path.join(self.tmp, "old.json")
+        with open(path, "w") as f:
+            json.dump({"calibration": {"pixels_per_mm": 9.5, "reference_diameter_mm": 50},
+                       "tolerances": {"torno": {"diametro_externo": {"enabled": True, "nominal": 1,
+                                                                    "tol_inf": 0, "tol_sup": 0}}}}, f)
+        c = ConfigModel(path)
+        self.assertEqual(c.data["calibration"]["fresa"]["pixels_per_mm"], 9.5)
+        self.assertEqual(c.data["calibration"]["torno"]["pixels_per_mm"], 0.0)
+        self.assertIn("largura_flange", c.data["tolerances"]["torno"])
 
 
 class TestFlow(unittest.TestCase):

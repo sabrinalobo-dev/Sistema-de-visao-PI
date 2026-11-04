@@ -22,6 +22,7 @@ import numpy as np
 from PySide6.QtCore import QThread, Signal
 from PySide6.QtGui import QImage
 
+from models.config_model import STAGE_VIEW
 from models.flange_inspector import FlangeInspector
 
 IMAGE_EXT = (".png", ".jpg", ".jpeg", ".bmp", ".tif", ".tiff")
@@ -50,21 +51,21 @@ class CameraThread(QThread):
         self.cam_cfg = dict(cam_cfg)
         self.inspector = FlangeInspector(proc_cfg)
         self.live_overlay = bool(proc_cfg.get("live_overlay", True))
-        self.ppm = 0.0
+        self.ppm = {}                 # escala por etapa {"torno": px/mm, ...}
         self.live_stage = "torno"
         self._running = True
         self._lock = threading.Lock()
-        self._requests = deque()      # fila de pedidos (tag, n_quadros)
+        self._requests = deque()      # fila de pedidos (tag, n_quadros, vista)
         self._last_frame = None
         self._last_overlay = None
 
     # ----------------------------------------------------- API thread-safe
-    def request_analysis(self, tag: str, n_frames: int) -> None:
+    def request_analysis(self, tag: str, n_frames: int, view: str = "superior") -> None:
         with self._lock:
-            self._requests.append((tag, max(1, int(n_frames))))
+            self._requests.append((tag, max(1, int(n_frames)), view))
 
-    def set_ppm(self, ppm: float) -> None:
-        self.ppm = float(ppm)
+    def set_ppm(self, ppm_by_stage: dict) -> None:
+        self.ppm = dict(ppm_by_stage)
 
     def set_live_stage(self, stage: str) -> None:
         self.live_stage = stage
@@ -166,8 +167,8 @@ class CameraThread(QThread):
 
             # --- pedido de análise (inspeção / calibração)
             if current_req is not None:
-                tag, n = current_req
-                collected.append(self.inspector.analyze(frame))
+                tag, n, view = current_req
+                collected.append(self.inspector.analyze(frame, view))
                 if len(collected) >= n:
                     feats = FlangeInspector.median_features(collected)
                     self.analysis_ready.emit(tag, frame.copy(), feats)
@@ -177,8 +178,9 @@ class CameraThread(QThread):
             frame_count += 1
             show = frame
             if self.live_overlay and current_req is None and frame_count % 2 == 0:
-                feats = self.inspector.analyze(frame)
-                show = FlangeInspector.draw_overlay(frame, feats, self.live_stage, self.ppm)
+                st = self.live_stage
+                feats = self.inspector.analyze(frame, STAGE_VIEW.get(st, "superior"))
+                show = FlangeInspector.draw_overlay(frame, feats, st, self.ppm.get(st, 0.0))
                 self._last_overlay = show
             elif self.live_overlay and self._last_overlay is not None:
                 show = self._last_overlay
@@ -189,8 +191,10 @@ class CameraThread(QThread):
 
     def _serve_request_without_camera(self, desc: str) -> None:
         from models.flange_inspector import FlangeFeatures
+        from models.side_inspector import SideFeatures
         with self._lock:
             req = self._requests.popleft() if self._requests else None
         if req is not None:
             blank = np.zeros((480, 640, 3), np.uint8)
-            self.analysis_ready.emit(req[0], blank, FlangeFeatures(message=f"Sem câmera: {desc}"))
+            cls = SideFeatures if req[2] == "lateral" else FlangeFeatures
+            self.analysis_ready.emit(req[0], blank, cls(message=f"Sem câmera: {desc}"))

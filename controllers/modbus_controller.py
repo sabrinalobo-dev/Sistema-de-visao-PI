@@ -24,7 +24,8 @@ Mapa (padrão, endereços base 0 — configuráveis):
 
   Holding registers (a partir de ``registers_base``):
   +0 estado do fluxo | +1 resultado (0 nenhum, 1 aprovado, 2 reprovado)
-  +2 etapa (1 torno, 2 fresa) | +3..+6 contadores | +10.. medições x100
+  +2 etapa (1 torno, 2 fresa) | +3..+6 contadores | +10..+24 medições x100
+  (ordem: REGISTER_ORDER em models/config_model.py)
 """
 import threading
 import time

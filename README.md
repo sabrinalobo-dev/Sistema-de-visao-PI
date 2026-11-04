@@ -2,9 +2,13 @@
 
 Sistema de visão destinado à célula de manufatura do Projeto Integrador da 9ª fase do curso de Engenharia Mecatrônica do IFSC.
 
-O sistema mede uma **flange metálica** com uma webcam **Logitech C270** em duas etapas, **após o torno** e **após a fresadora**. A comunicação com o **CLP do robô** é por **Modbus TCP**. A interface gráfica é feita em **PySide6**, com arquitetura **MVC**.
+O sistema mede uma **flange metálica** com uma webcam **Logitech C270** em duas etapas:
+- **após o torno**, pela **vista lateral**: a silhueta forma 2 retângulos, a flange e o cubo;
+- **após a fresadora**, pela **vista superior**: hexágono, furos e PCD. A comunicação com o **CLP do robô** é por **Modbus TCP**. A interface gráfica é feita em **PySide6**, com arquitetura **MVC**.
 
-![IHM](docs/ihm_screenshot.png)
+| Após o torno (vista lateral) | Após a fresadora (vista superior) |
+|---|---|
+| ![IHM torno](docs/ihm_torno.png) | ![IHM fresa](docs/ihm_screenshot.png) |
 
 ---
 
@@ -27,8 +31,9 @@ Na primeira execução é criado o arquivo `config/config.json` com os valores p
 main.py                      -> monta Models + View e entrega ao Controller
 models/      (sem Qt — Python puro, testável isoladamente)
   config_model.py            -> configuração (JSON), tolerâncias padrão
-  flange_inspector.py        -> ALGORITMO DE VISÃO (medidas em pixels)
-  measurement_model.py       -> calibração px/mm, conversão, tolerâncias, aprovado/reprovado
+  flange_inspector.py        -> VISÃO vista SUPERIOR (medidas em pixels)
+  side_inspector.py          -> VISÃO vista LATERAL: 2 retângulos (pixels)
+  measurement_model.py       -> calibração px/mm POR ETAPA, conversão, tolerâncias
   inspection_flow_model.py   -> MÁQUINA DE ESTADOS do fluxo com o robô
   history_model.py           -> registro CSV + imagens
 views/       (somente interface: emite sinais e exibe dados)
@@ -60,27 +65,55 @@ tests/
 
 ## 3. O que é medido
 
-| Etapa | Característica | Como |
-|---|---|---|
-| Torno | Ø externo | contorno externo da silhueta + ajuste de círculo |
-| Torno | Ø furo central | contorno interno próximo ao centro |
-| Torno | Ø cubo | *caliper radial* (360 raios) + ajuste de círculo |
-| Torno | Concentricidade | 2 × distância entre centro do furo e centro externo |
-| Fresa | Ø externo / Ø furo central | idem |
-| Fresa | Hexágono (entre faces) | *caliper radial* + ajuste de hexágono regular |
-| Fresa | Quantidade de furos | contornos internos circulares no anel |
-| Fresa | Ø furos (pior caso) | cada furo avaliado individualmente |
-| Fresa | Ø primitivo (PCD) | círculo ajustado aos centros dos furos |
-| Fresa | Erro de passo angular | maior desvio em relação a 360°/n |
+### Etapa 1: após o torno (VISTA LATERAL, "2 retângulos")
 
-**Detalhes do algoritmo** (`models/flange_inspector.py`):
-1. **Silhueta**: filtro Gaussiano, depois limiar de Otsu. A polaridade é detectada automaticamente pela moldura da imagem.
-2. **Refinamento sub-pixel**: para cada círculo detectado no binário, a imagem em tons de cinza é amostrada ao longo da normal da borda. O pico do gradiente é localizado com interpolação parabólica. Isso elimina a dependência do limiar: nos testes, o erro caiu de ~0,1 mm para ~0,01 mm.
-3. **Cubo/hexágono**: o cubo fica *dentro* da silhueta, então a imagem é desenrolada em coordenadas polares (`cv2.warpPolar`). Em cada ângulo procura-se a borda de maior gradiente entre o furo central e os furos de fixação.
-4. **Hexágono regular**: em polar, `r(θ) = a / cos(δ)`, com `δ = ((θ − φ) mod 60°) − 30°`. O sistema procura a rotação φ que torna `r·cos(δ)` constante. A medida entre faces vale `2a`.
-5. **Mediana de N quadros** (padrão 7) por inspeção, para reduzir o ruído do sensor.
+```
+        ┌──────┐            <- cubo   (estreito e alto)
+        │      │
+  ┌─────┴──────┴─────┐      <- ombro
+  │                  │      <- flange (largo e baixo)
+  └──────────────────┘
+```
 
-> ⚠️ Os valores **nominais e tolerâncias padrão são exemplos** (Ø60, furo Ø12, cubo Ø30, hexágono 26, furos Ø5, PCD 46). Ajuste-os ao desenho da peça em **Configurações → Tolerâncias**.
+| Característica | Como |
+|---|---|
+| Largura da flange (= Ø externo) | mediana das larguras sub-pixel das linhas da flange |
+| Altura (espessura) da flange | face livre da flange até o ombro, medida nas colunas só de flange |
+| Largura do cubo (= Ø do cubo) | mediana das larguras sub-pixel das linhas do cubo |
+| Altura do cubo | ombro até o topo do cubo |
+| Altura total | face da flange até o topo do cubo |
+| Desalinhamento do cubo | distância horizontal entre o centro do cubo e o centro da flange |
+
+**Algoritmo** (`models/side_inspector.py`):
+1. **Silhueta**: filtro Gaussiano, depois limiar de Otsu. A polaridade é automática.
+2. **Endireitamento**: a inclinação é estimada pelas 4 bordas verticais (2 da flange e 2 do cubo). Se a peça estiver torta, a imagem é girada antes de medir. Nos testes, uma peça inclinada 2° foi medida com erro de 0,01 mm.
+3. **Separação dos 2 retângulos**: em cada linha da imagem mede-se a largura da silhueta. As linhas com largura ≥ 90% da maior pertencem à flange; as mais estreitas, ao cubo. Funciona com a flange **embaixo ou em cima**.
+4. **Refinamento sub-pixel**: pico do gradiente com interpolação parabólica, em cada linha para as larguras e em cada coluna para as alturas. Depois, a mediana.
+
+### Etapa 2: após a fresadora (VISTA SUPERIOR)
+
+| Característica | Como |
+|---|---|
+| Ø externo / Ø furo central | contornos + ajuste de círculo + refinamento sub-pixel |
+| Concentricidade | 2 × distância entre o centro do furo e o centro externo |
+| Hexágono (entre faces) | *caliper radial* (360 raios) + ajuste de hexágono regular |
+| Quantidade de furos | contornos internos circulares no anel |
+| Ø furos (pior caso) | cada furo avaliado individualmente |
+| Ø primitivo (PCD) | círculo ajustado aos centros dos furos |
+| Erro de passo angular | maior desvio em relação a 360°/n |
+
+**Algoritmo** (`models/flange_inspector.py`):
+1. **Silhueta** (Otsu): o contorno externo dá o Ø externo, e os contornos internos dão o furo central e os furos de fixação.
+2. **Refinamento sub-pixel**: para cada círculo, a imagem é amostrada ao longo da normal da borda, e o pico do gradiente é localizado com interpolação parabólica. Isso elimina a dependência do limiar.
+3. **Hexágono**: a imagem é desenrolada em coordenadas polares (`cv2.warpPolar`). A busca é feita em **duas passadas**: primeiro a partir do centro externo, depois a partir do centro ajustado do próprio cubo. Assim um furo central excêntrico não distorce a medida do hexágono.
+4. **Hexágono regular**: em polar, `r(θ) = a / cos(δ)`, com `δ = ((θ − φ) mod 60°) − 30°`. A medida entre faces vale `2a`.
+
+Nas duas vistas, cada inspeção usa a **mediana de N quadros** (padrão 7).
+
+> ⚠️ Os valores **nominais e tolerâncias padrão são exemplos**:
+> - lateral: flange 60 × 8, cubo 30 × 10, altura total 18;
+> - topo: Ø60, furo Ø12, hexágono 26, furos Ø5, PCD 46.
+> Ajuste-os ao desenho da peça em **Configurações → Tolerâncias**.
 
 ---
 
@@ -136,7 +169,7 @@ Qualquer estado --(erro/timeout)--> FALHA --(reset)--> AGUARDANDO_TORNO
 | 1 | resultado (0 nenhum, 1 aprovado, 2 reprovado) |
 | 2 | etapa (1 torno, 2 fresa) |
 | 3–6 | contadores: torno OK, torno NOK, fresa OK, fresa NOK |
-| 10–18 | medições × 100, na ordem: Ø ext, Ø furo, Ø cubo, concentricidade, hexágono, qtd furos, Ø furos, PCD, erro passo (°) |
+| 10–24 | medições × 100 da última inspeção, na ordem: **10** largura flange, **11** altura flange, **12** largura cubo, **13** altura cubo, **14** altura total, **15** desalinhamento cubo, **16** Ø externo, **17** Ø furo central, **18** Ø cubo (não usado), **19** concentricidade, **20** hexágono, **21** qtd furos, **22** Ø furos (pior caso), **23** PCD, **24** erro de passo (°). Só as características da etapa inspecionada têm valor; as demais ficam 0. |
 
 **Handshake recomendado no CLP:**
 1. Robô posiciona a peça e escreve `inspecao_torno = 1`.
@@ -154,9 +187,12 @@ No modo **servidor**, a opção *"zerar a coil de comando após ler"* (padrão l
 **Nível 1: modo simulação (só o PC)**
 1. Gere imagens de teste: `python tools/gerar_imagens_teste.py`. Elas são criadas em `imagens_teste/` com escala de 10 px/mm.
 2. Em **Configurações → Câmera → Fonte**, escolha, por exemplo, `imagens_teste/torno_ok.png`.
-3. Em **Calibração**, use a imagem `referencia.png` com Ø = 60 mm, ou digite `10` px/mm.
-4. Use os botões **Simulação do CLP**: *Peça do torno → Peça removida → Peça da fresa → Peça removida*.
-5. Teste reprovações trocando a imagem: `fresa_nok_furo`, `fresa_nok_hexagono`, `fresa_nok_passo`, `fresa_nok_faltando_furo`, `torno_nok_cubo`, `torno_nok_excentrico`.
+3. Em **Configurações → Câmera**, escolha a imagem do torno (lateral) em "Índice ou arquivo" e a da fresa (superior) em "Fresa — índice ou arquivo". O sistema troca de imagem sozinho a cada etapa.
+4. Em **Calibração**, calibre as **duas etapas** com referência 60 mm: a etapa torno com `referencia_lateral.png` e a etapa fresa com `referencia_superior.png`. Ou digite `10` px/mm em cada uma.
+5. Use os botões **Simulação do CLP**, seguindo o botão amarelo: *Peça do torno → Peça removida → Peça da fresa → Peça removida*.
+6. Teste reprovações trocando as imagens:
+   - **lateral**: `torno_nok_cubo`, `torno_nok_espessura`, `torno_nok_altura_cubo`, `torno_nok_desalinhado`. Para casos que devem aprovar: `torno_ok_inclinada`, `torno_ok_invertida`.
+   - **superior**: `fresa_nok_furo`, `fresa_nok_hexagono`, `fresa_nok_passo`, `fresa_nok_faltando_furo`, `fresa_nok_excentrico`.
 
 **Nível 2: Modbus TCP real com o simulador de CLP**
 ```bash
@@ -189,14 +225,27 @@ O OpenCV identifica as câmeras só por número (0, 1, 2...). A webcam do notebo
 - Para conferir no terminal: `python tools/diagnostico_camera.py`.
 - Para usar só o índice, deixe "Nome da câmera" vazio.
 
-## 7.1 Montagem da câmera e iluminação (importante para a precisão)
+## 7.1 Uma ou duas câmeras
+
+- **Uma câmera**: o robô apresenta a peça de lado (torno) e depois de cima (fresa). Deixe os campos "Fresa — ..." **vazios** em Configurações → Câmera.
+- **Duas câmeras**: uma lateral (torno) e uma superior (fresa). Preencha "Fresa — nome da câmera" ou "Fresa — índice". O sistema **troca de câmera automaticamente** quando o fluxo passa para a fresa e volta ao terminar o ciclo.
+- Em ambos os casos, **calibre as duas etapas**: as escalas são diferentes porque as distâncias até a câmera são diferentes.
+
+## 7.2 Montagem da câmera e iluminação (importante para a precisão)
+
+**Vista lateral (torno)**:
+- Use **luz de fundo (backlight)**: um painel de LED difuso atrás da peça. Ele gera uma silhueta escura perfeita, a montagem mais precisa para medir larguras e alturas.
+- A câmera deve ficar **na altura do meio da peça**, olhando reto (eixo óptico horizontal). Câmera acima ou abaixo faz aparecer a face de cima ou de baixo e cria perspectiva.
+- A peça deve apoiar sobre a **face livre da flange** (ou ser segurada pelo robô) sempre na mesma distância da câmera.
+
+**Vista superior (fresa)**:
 
 - **Câmera perpendicular** à peça, com suporte rígido. Inclinação causa elipse e erro de medida.
 - **Fundo escuro e fosco** (EVA ou feltro preto) e **iluminação difusa por cima** (ring light de LED ou domo). Evite reflexos especulares no metal.
 - **Exposição manual** (Configurações → Câmera). A exposição automática varia o brilho e desloca bordas.
 - **Foco da C270:** o foco é fixo e fica nítido a partir de ~40 cm. Nessa distância a flange ocupa poucos pixels (~3 px/mm). Para medir bem, a peça deve ocupar a maior parte da imagem, a ~10–15 cm. Para isso é preciso **reajustar o foco da lente**: abrir a carcaça e girar a lente, prática comum em projetos com a C270.
 - **Resolução esperada:** com a peça de 60 mm ocupando ~70% da altura (720 px), a escala fica em ~8–10 px/mm (0,1 mm/px). O refinamento sub-pixel melhora a repetibilidade, mas **distorção da lente, perspectiva e qualidade da borda** limitam a exatidão real a algo como ±0,05–0,1 mm. Para tolerâncias apertadas (±0,05 mm), avalie com um estudo de repetibilidade (MSA/GR&R) e considere uma lente telecêntrica ou uma câmera industrial.
-- **Calibração:** use uma peça-padrão medida com micrômetro, posicionada no mesmo plano (altura) das peças. Refaça a calibração sempre que a câmera for movida.
+- **Calibração (por etapa):** use uma peça-padrão medida com micrômetro, posicionada exatamente onde ficam as peças. Na **lateral**, a referência é a **largura** do retângulo maior (Ø externo da peça-padrão vista de lado). No **topo**, é o **Ø externo**. Refaça a calibração da etapa sempre que a câmera dela for movida.
 
 ---
 
@@ -211,7 +260,7 @@ O OpenCV identifica as câmeras só por número (0, 1, 2...). A webcam do notebo
 |---|---|
 | ▶ Inspeção manual | inspeciona a etapa selecionada **sem** enviar nada ao CLP (ajuste/setup) |
 | Salvar imagem | salva o quadro atual (útil para ajustar iluminação) |
-| Calibração | calcula px/mm com uma peça-padrão |
+| Calibração | calcula px/mm de **cada etapa** com uma peça-padrão (escolha a etapa no diálogo) |
 | ⚙ Configurações | câmera, processamento, Modbus, tolerâncias, sistema (senha padrão: `1234`) |
 | Reset falha | sai do estado FALHA e volta a aguardar peça do torno |
 
@@ -228,6 +277,8 @@ O OpenCV identifica as câmeras só por número (0, 1, 2...). A webcam do notebo
 | "Câmera N não encontrada" | `python tools/diagnostico_camera.py`; testar backend `dshow`/`msmf` |
 | "Peça fora do campo de visão" | peça encostando na borda da imagem: afaste a câmera |
 | Furos não detectados | aumente o contraste/iluminação; reduza "área mínima de furo" |
+| "Não foi possível separar os 2 retângulos" | vista lateral: cubo e flange com larguras muito parecidas (<10%) ou silhueta incompleta; verifique a luz de fundo |
+| Medidas laterais instáveis | câmera fora da altura do meio da peça (perspectiva) ou peça em distância variável |
 | Cubo/hexágono sem medida | contraste insuficiente entre a face do cubo e a flange: ajuste a luz ou reduza "gradiente mínimo" |
 | Modbus "não foi possível abrir 0.0.0.0:502" | porta em uso ou sem permissão; libere no firewall do Windows |
 | Botão de simulação desabilitado | o sistema espera outro sinal: veja a barra de status / passo destacado no fluxo |

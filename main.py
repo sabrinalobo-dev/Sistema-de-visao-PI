@@ -44,7 +44,7 @@ def main():
     # 1. Models
     config = ConfigModel()
     cal = config.section("calibration")
-    measurement = MeasurementModel(cal["pixels_per_mm"], cal["reference_diameter_mm"])
+    measurement = MeasurementModel({st: cal[st]["pixels_per_mm"] for st in STAGES})
     flow = InspectionFlowModel(config.section("system")["restart_after_torno_reject"])
     history = HistoryModel(config.output_dir(), config.section("system")["save_images"])
 
