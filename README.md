@@ -46,7 +46,7 @@ tools/
   diagnostico_camera.py      -> procura câmeras conectadas
 tests/
   test_models.py             -> testes unitários (visão + fluxo)
-  test_integracao.py         -> app completa + Modbus servidor/cliente
+  integracao_app.py          -> app completa + Modbus servidor/cliente
 ```
 
 **Regras seguidas:**
@@ -170,7 +170,7 @@ Para testar o modo `cliente`: `python tools/simulador_clp.py --modo escravo --po
 **Nível 3: testes automatizados**
 ```bash
 python -m unittest discover -s tests -v     # visão + máquina de estados
-python tests/test_integracao.py             # app completa + Modbus servidor e cliente
+python tests/integracao_app.py             # app completa + Modbus servidor e cliente
 ```
 
 **Para a operação com o robô**, basta mudar Configurações → Modbus → Modo para `servidor` ou `cliente` e ajustar IP/porta/endereços. Depois volte a Fonte da câmera para `0`.

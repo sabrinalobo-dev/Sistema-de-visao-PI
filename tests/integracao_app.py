@@ -6,8 +6,8 @@ sem câmera e sem CLP reais:
   Fase B: modo SERVIDOR Modbus TCP real na porta 5020, com um cliente
           pyModbusTCP fazendo o papel do CLP do robô.
 
-    python tests/test_integracao.py          (abre a janela durante o teste)
-    QT_QPA_PLATFORM=offscreen python tests/test_integracao.py
+    python tests/integracao_app.py          (abre a janela durante o teste)
+    QT_QPA_PLATFORM=offscreen python tests/integracao_app.py
 """
 import os
 import sys
