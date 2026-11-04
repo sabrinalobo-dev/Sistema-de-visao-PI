@@ -172,6 +172,10 @@ class SettingsDialog(QDialog):
                            "principal para conferir o que o sistema enxerga como peça."))
         self._add(f, "processing", "background_min_diff", "Modo fundo — diferença mínima de cor:",
                   _spin(p.get("background_min_diff", 25), 5, 200))
+        self._add(f, "processing", "shadow_suppression", "Modo fundo — suprimir sombras:",
+                  _combo(["auto", "sim", "nao"], p.get("shadow_suppression", "auto")))
+        f.addRow("", _help("Sombra = região só mais escura que o fundo, com o mesmo tom de cor. "
+                           "'auto' desliga a supressão quando o fundo é muito claro (luz de fundo)."))
         self._add(f, "processing", "threshold_value", "Limiar fixo (0-255):", _spin(p["threshold_value"], 0, 255))
         self._add(f, "processing", "polarity", "Polaridade:",
                   _combo(["auto", "peca_clara", "peca_escura"], p["polarity"]))

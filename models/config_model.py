@@ -89,6 +89,13 @@ DEFAULT_CONFIG = {
         # otsu / fixo: limiar no cinza (bom com luz de fundo/backlight)
         "threshold_mode": "fundo",
         "background_min_diff": 25,        # modo fundo: diferença mínima de cor p/ ser peça
+        # auto: suprime sombras se o fundo NÃO for muito claro (luz de frente);
+        # com luz de fundo (backlight) fica desligado. sim | nao para forçar.
+        "shadow_suppression": "auto",
+        "chroma_min_luma": 90,            # abaixo disso (quase preto) o tom de cor não é usado
+        # Imagens do FUNDO VAZIO (botão "Capturar fundo" na Calibração), por etapa.
+        # Caminho relativo à pasta do projeto; vazio = modelo de gradiente.
+        "background_files": {"torno": "", "fresa": ""},
         "threshold_value": 120,           # usado no modo "fixo"
         "polarity": "auto",               # auto | peca_clara | peca_escura
         "min_part_area_px": 20000,        # área mínima da silhueta da peça

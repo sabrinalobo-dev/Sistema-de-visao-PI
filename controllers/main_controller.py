@@ -30,6 +30,7 @@ from controllers.modbus_controller import ModbusController
 from models.config_model import CHARACTERISTICS, REGISTER_ORDER, STAGE_VIEW, STAGES, ConfigModel
 from models.flange_inspector import FlangeInspector
 from models.history_model import HistoryModel
+from models.image_io import imread, imwrite
 from models.inspection_flow_model import INPUT_TEXT, STATE_TEXT, FlowState, InspectionFlowModel
 from models.measurement_model import InspectionResult, MeasurementModel
 from views.calibration_dialog import CalibrationDialog
@@ -137,6 +138,68 @@ class MainController:
             self._busy_tags.clear()
         self._start_camera(stage)
 
+    # ---- fundo de referência (por etapa) ------------------------------------
+    def _bg_path(self, stage: str, rel: str = None) -> str:
+        rel = rel or self.config.section("processing")["background_files"].get(stage, "")
+        if not rel:
+            return ""
+        return rel if os.path.isabs(rel) else os.path.join(self.config.base_dir, rel)
+
+    def _load_backgrounds(self) -> dict:
+        out = {}
+        for st in STAGES:
+            path = self._bg_path(st)
+            if path and os.path.isfile(path):
+                img = imread(path)
+                if img is not None:
+                    out[st] = img
+        return out
+
+    def _background_status(self) -> dict:
+        status = {}
+        for st in STAGES:
+            path = self._bg_path(st)
+            if path and os.path.isfile(path):
+                img = imread(path)
+                status[st] = (f"capturado ({img.shape[1]}x{img.shape[0]}) — {os.path.basename(path)}"
+                              if img is not None else "arquivo inválido")
+            else:
+                status[st] = ""
+        return status
+
+    def capture_background(self, stage: str):
+        """Guarda o quadro atual (SEM a peça) como fundo de referência da etapa."""
+        self._ensure_camera(stage)
+        frame = self.camera.last_frame() if self.camera is not None else None
+        if frame is None:
+            self.view.show_message("Capturar fundo", "A câmera não está enviando imagens.", True)
+            return
+        rel = os.path.join("config", f"fundo_{stage}.png")
+        if not imwrite(self._bg_path(stage, rel), frame, 100):
+            self.view.show_message("Capturar fundo", "Não foi possível gravar a imagem do fundo.", True)
+            return
+        self.config.section("processing")["background_files"][stage] = rel
+        self.config.save()
+        self.camera.set_backgrounds(self._load_backgrounds())
+        self.view.append_log(f"Fundo de referência capturado para '{STAGES[stage]}' ({rel}).")
+        if self._calib_dialog is not None:
+            self._calib_dialog.set_background_status(self._background_status())
+
+    def clear_background(self, stage: str):
+        path = self._bg_path(stage)
+        self.config.section("processing")["background_files"][stage] = ""
+        self.config.save()
+        if path and os.path.isfile(path):
+            try:
+                os.remove(path)
+            except OSError:
+                pass
+        if self.camera is not None:
+            self.camera.set_backgrounds(self._load_backgrounds())
+        self.view.append_log(f"Fundo de referência removido de '{STAGES[stage]}'.")
+        if self._calib_dialog is not None:
+            self._calib_dialog.set_background_status(self._background_status())
+
     def _on_mask_view(self, on: bool):
         self._show_mask = on
         if self.camera is not None:
@@ -152,6 +215,7 @@ class MainController:
         self._camera_key = self._key_for(stage)
         self.camera = CameraThread(cam_cfg, self.config.section("processing"))
         self.camera.set_ppm(self.measurement.ppm)
+        self.camera.set_backgrounds(self._load_backgrounds())
         self.camera.set_live_stage(stage)
         self.camera.set_show_mask(getattr(self, "_show_mask", False))
         self.camera.frame_ready.connect(self.view.display_frame)
@@ -401,6 +465,9 @@ class MainController:
         dlg = CalibrationDialog(self.measurement.ppm, refs, STAGES, STAGE_VIEW, initial, self.view,
                                 hints=hints)
         dlg.stage_changed.connect(self._ensure_camera)          # mostra a câmera/vista da etapa
+        dlg.capture_background_requested.connect(self.capture_background)
+        dlg.clear_background_requested.connect(self.clear_background)
+        dlg.set_background_status(self._background_status())
         dlg.measure_requested.connect(self._start_calibration_measure)
         dlg.apply_requested.connect(self._apply_calibration)
         self._calib_dialog = dlg

@@ -59,6 +59,7 @@ class CameraThread(QThread):
                                          float(proc_cfg.get("live_deadband_mm", 0.02)))
         self._open_driver_dialog = False
         self.show_mask = False        # "Ver máscara": pinta de verde o que é peça
+        self.backgrounds = {}         # {etapa: imagem do fundo vazio}
         self.ppm = {}                 # escala por etapa {"torno": px/mm, ...}
         self.live_stage = "torno"
         self._running = True
@@ -66,6 +67,7 @@ class CameraThread(QThread):
         self._requests = deque()      # fila de pedidos (tag, n_quadros, vista)
         self._last_frame = None
         self._last_overlay = None
+        self._live_feats = None
 
     # ----------------------------------------------------- API thread-safe
     def request_analysis(self, tag: str, n_frames: int, view: str = "superior") -> None:
@@ -78,7 +80,16 @@ class CameraThread(QThread):
     def set_live_stage(self, stage: str) -> None:
         if stage != self.live_stage:
             self.stabilizer.reset()
+            self._live_feats = None
         self.live_stage = stage
+
+    def set_backgrounds(self, backgrounds: dict) -> None:
+        self.backgrounds = dict(backgrounds)
+
+    @staticmethod
+    def _stage_of(tag: str) -> str:
+        """'auto:torno' / 'manual:fresa' / 'calib:torno' -> etapa."""
+        return tag.split(":", 1)[1] if ":" in tag else ""
 
     def set_show_mask(self, on: bool) -> None:
         self.show_mask = bool(on)
@@ -86,7 +97,7 @@ class CameraThread(QThread):
     def _mask_preview(self, frame):
         """Pinta de verde o que o sistema considera PEÇA (ajuste de luz/fundo)."""
         blurred = self.inspector._prepare(frame)
-        mask, _ = self.inspector._segment(frame, blurred)
+        mask, _ = self.inspector._segment(frame, blurred, self.backgrounds.get(self.live_stage))
         tinted = frame.copy()
         sel = mask > 0
         tinted[sel] = (0.45 * frame[sel] + 0.55 * np.array([0, 255, 0])).astype(np.uint8)
@@ -209,26 +220,29 @@ class CameraThread(QThread):
             # --- pedido de análise (inspeção / calibração)
             if current_req is not None:
                 tag, n, view = current_req
-                collected.append(self.inspector.analyze(frame, view))
+                bg = self.backgrounds.get(self._stage_of(tag))
+                collected.append(self.inspector.analyze(frame, view, bg))
                 if len(collected) >= n:
                     feats = FlangeInspector.median_features(collected)
                     self.analysis_ready.emit(tag, frame.copy(), feats)
                     current_req, collected = None, []
 
-            # --- vídeo ao vivo
+            # --- vídeo ao vivo: analisa a cada 2 quadros, mas DESENHA em todos
+            # (com a última análise) — a imagem não pisca.
             frame_count += 1
             base = self._mask_preview(frame) if self.show_mask else frame
             show = base
-            if self.live_overlay and current_req is None and frame_count % 2 == 0:
+            if self.live_overlay:
                 st = self.live_stage
                 ppm = self.ppm.get(st, 0.0)
-                feats = self.inspector.analyze(frame, STAGE_VIEW.get(st, "superior"))
-                feats = self.stabilizer.update(feats, ppm)
-                show = FlangeInspector.draw_overlay(base, feats, st, ppm)
+                if current_req is None and frame_count % 2 == 0:
+                    feats = self.inspector.analyze(frame, STAGE_VIEW.get(st, "superior"),
+                                                   self.backgrounds.get(st))
+                    self._live_feats = self.stabilizer.update(feats, ppm)
+                if self._live_feats is not None:
+                    show = FlangeInspector.draw_overlay(base, self._live_feats, st, ppm)
                 with self._lock:
                     self._last_overlay = show
-            elif self.live_overlay and self._last_overlay is not None and not self.show_mask:
-                show = self._last_overlay
             self.frame_ready.emit(bgr_to_qimage(show))
 
         if cap is not None:

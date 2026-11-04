@@ -18,6 +18,12 @@
         "blur_kernel": 5,
         "threshold_mode": "fundo",
         "background_min_diff": 25,
+        "shadow_suppression": "auto",
+        "chroma_min_luma": 90,
+        "background_files": {
+            "torno": "",
+            "fresa": ""
+        },
         "threshold_value": 120,
         "polarity": "auto",
         "min_part_area_px": 20000,

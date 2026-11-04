@@ -35,6 +35,8 @@ class CalibrationDialog(QDialog):
     measure_requested = Signal(str, float)     # (etapa, medida real em mm)
     apply_requested = Signal(str, float)       # (etapa, px/mm)
     stage_changed = Signal(str)                # para o Controller trocar câmera/vista
+    capture_background_requested = Signal(str) # etapa
+    clear_background_requested = Signal(str)   # etapa
 
     def __init__(self, ppm_by_stage: dict, ref_by_stage: dict, stages: dict,
                  stage_views: dict, initial_stage: str = "torno", parent=None,
@@ -74,8 +76,24 @@ class CalibrationDialog(QDialog):
         self.spin_manual.setDecimals(4)
         self.spin_manual.setSuffix(" px/mm")
 
+        # --- fundo de referência (antes de calibrar)
+        self.lbl_bg = QLabel("—")
+        self.lbl_bg.setWordWrap(True)
+        self.btn_bg = QPushButton("Capturar fundo (SEM a peça)")
+        self.btn_bg.setToolTip("Retire a peça e clique: o sistema guarda o fundo vazio desta etapa "
+                               "e passa a comparar cada pixel com ele.")
+        self.btn_bg.clicked.connect(lambda: self.capture_background_requested.emit(self.stage()))
+        self.btn_bg_clear = QPushButton("Remover fundo")
+        self.btn_bg_clear.clicked.connect(lambda: self.clear_background_requested.emit(self.stage()))
+        bg_row = QHBoxLayout()
+        bg_row.addWidget(self.btn_bg, 1)
+        bg_row.addWidget(self.btn_bg_clear)
+        self.bg_status = {}
+
         form = QFormLayout()
         form.addRow("Etapa:", self.cmb_stage)
+        form.addRow("1. Fundo de referência:", bg_row)
+        form.addRow("", self.lbl_bg)
         form.addRow("Escala atual:", self.lbl_current)
         form.addRow(self.lbl_ref, self.spin_ref)
         form.addRow("", self.lbl_hint)
@@ -113,7 +131,8 @@ class CalibrationDialog(QDialog):
         st = self.stage()
         label, info = REF_TEXT[self.stage_views[st]]
         self.lbl_ref.setText(label)
-        self.info.setText(info + "\n\nInforme a medida real e clique em 'Medir referência'.")
+        self.info.setText(info + "\n\n1) Retire a peça e capture o fundo (recomendado com luz de frente)."
+                          "\n2) Coloque a peça-padrão, informe a medida real e clique em 'Medir referência'.")
         self.spin_ref.setValue(float(self.refs.get(st, 60.0)))
         self.lbl_hint.setText(self.hints.get(st, ""))
         p = self.ppm.get(st, 0.0)
@@ -122,6 +141,7 @@ class CalibrationDialog(QDialog):
         self.lbl_measured.setText("—")
         self.lbl_measured.setStyleSheet("background: transparent;")
         self.lbl_new.setText("—")
+        self._show_bg_status()
         self.stage_changed.emit(st)
 
     def _on_measure(self):
@@ -138,7 +158,16 @@ class CalibrationDialog(QDialog):
             self.apply_requested.emit(st, ppm)
             self.lbl_current.setText(f"{ppm:.4f} px/mm  ✓ aplicada")
 
+    def _show_bg_status(self):
+        txt = self.bg_status.get(self.stage(), "")
+        ok = txt.startswith("capturado")
+        self.lbl_bg.setText(txt or "não capturado — usando modelo de gradiente da moldura")
+        self.lbl_bg.setStyleSheet(f"color: {OK if ok else MUTED}; background: transparent;")
+
     # ------------------------------------------------------------ Controller
+    def set_background_status(self, status_by_stage: dict) -> None:
+        self.bg_status = dict(status_by_stage)
+        self._show_bg_status()
     def show_measurement(self, measured_px: float, ppm: float, error: str = "") -> None:
         self.btn_measure.setEnabled(True)
         if error:

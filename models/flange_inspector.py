@@ -229,49 +229,106 @@ class FlangeInspector:
         mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, kernel)
         return mask
 
-    def _segment(self, frame_bgr: np.ndarray, gray: np.ndarray):
+    # ---- modelo do fundo -------------------------------------------------
+    _basis_cache = {}
+
+    @classmethod
+    def _poly_basis(cls, H, W):
+        key = (H, W)
+        if key not in cls._basis_cache:
+            yy, xx = np.mgrid[0:H, 0:W].astype(np.float32)
+            xn, yn = xx / W - 0.5, yy / H - 0.5
+            cls._basis_cache = {key: np.stack([np.ones_like(xn), xn, yn, xn * xn, yn * yn, xn * yn], -1)}
+        return cls._basis_cache[key]
+
+    @staticmethod
+    def _ring(H, W, b=8):
+        ring = np.zeros((H, W), bool)
+        ring[:b] = ring[-b:] = True
+        ring[:, :b] = ring[:, -b:] = True
+        return ring
+
+    def _segment(self, frame_bgr: np.ndarray, gray: np.ndarray, background=None):
         """
         Separa a peça do fundo. Retorna (máscara peça=255, imagem de contraste).
 
-        * "fundo" (padrão): mede a COR DO FUNDO na moldura da imagem e marca
-          como peça tudo o que for DIFERENTE dela — mais claro OU mais escuro.
-          Essencial para metal iluminado pela frente: um cilindro fica com a
-          metade de cima clara e a de baixo escura, e um limiar claro/escuro
-          pegaria só metade da peça.
-        * "otsu" / "fixo": limiar no tom de cinza (ideal com luz de fundo).
+        Modo "fundo" (padrão) — compara cada pixel com a cor que o FUNDO teria
+        naquele ponto:
+          * com IMAGEM DE FUNDO capturada (botão "Capturar fundo", sem peça):
+            compara pixel a pixel com o fundo vazio — resolve gradiente de luz,
+            manchas e textura;
+          * sem ela: o fundo é modelado como um GRADIENTE suave (polinômio de
+            2º grau) ajustado às cores da moldura da imagem.
+        É peça o que tem TOM DE COR diferente do fundo, ou é bem MAIS CLARO, ou
+        muito diferente na cor. O que é só MAIS ESCURO com o MESMO TOM é
+        SOMBRA e não conta como peça.
 
-        A imagem de contraste (|cor - cor do fundo|, ou o cinza) é usada no
-        refinamento sub-pixel das bordas externas.
+        Modos "otsu" / "fixo": limiar no tom de cinza (ideal com luz de fundo).
         """
         p = self.params
-        if p.get("threshold_mode", "fundo") == "fundo" and frame_bgr.ndim == 3:
-            k = int(p.get("blur_kernel", 5))
-            k = k + 1 if k % 2 == 0 else k
-            col = cv2.GaussianBlur(frame_bgr, (k, k), 0) if k > 1 else frame_bgr
-            col = col.astype(np.float32)
-            b = 8   # moldura de 8 px = amostra do fundo
-            ring = np.concatenate([col[:b].reshape(-1, 3), col[-b:].reshape(-1, 3),
-                                   col[:, :b].reshape(-1, 3), col[:, -b:].reshape(-1, 3)])
-            bg = np.median(ring, axis=0)
-            dist = np.sqrt(((col - bg) ** 2).sum(axis=2))
-            # Limiar pelo RUÍDO DO PRÓPRIO FUNDO (moldura): é peça tudo o que foge
-            # dele. (Otsu falharia: metal iluminado tem vários tons — partes
-            # muito claras e partes quase da cor do fundo.)
-            ring_d = np.concatenate([dist[:b].ravel(), dist[-b:].ravel(),
-                                     dist[:, :b].ravel(), dist[:, -b:].ravel()])
-            med = float(np.median(ring_d))
-            mad = float(np.median(np.abs(ring_d - med))) * 1.4826
-            t = max(float(p.get("background_min_diff", 25)), med + 6.0 * mad)
-            mask = (dist > t).astype(np.uint8) * 255
-            # normaliza SEM saturar as bordas (saturar deslocaria o pico do gradiente)
-            scale = 255.0 / max(float(np.percentile(dist, 99.5)), 1.0)
-            contrast = (dist * scale).astype(np.float32)
-            k3 = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3))
-            k5 = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5))
-            mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, k3)
-            mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, k5)   # une reflexos/sombras
-            return mask, contrast
-        return self._binarize(gray), gray
+        if p.get("threshold_mode", "fundo") != "fundo" or frame_bgr.ndim != 3:
+            return self._binarize(gray), gray
+
+        k = int(p.get("blur_kernel", 5))
+        k = k + 1 if k % 2 == 0 else k
+        col = (cv2.GaussianBlur(frame_bgr, (k, k), 0) if k > 1 else frame_bgr).astype(np.float32)
+        H, W = col.shape[:2]
+        ring = self._ring(H, W)
+
+        if background is not None and background.shape == frame_bgr.shape:
+            bg = (cv2.GaussianBlur(background, (k, k), 0) if k > 1 else background).astype(np.float32)
+        else:
+            A = self._poly_basis(H, W)
+            Ar = A[ring]
+            bg = np.empty_like(col)
+            for ch in range(3):
+                coef, *_ = np.linalg.lstsq(Ar, col[..., ch][ring], rcond=None)
+                bg[..., ch] = A @ coef
+        bg = np.maximum(bg, 1.0)
+
+        L = col.sum(axis=2) + 1.0
+        Lb = bg.sum(axis=2) + 1.0
+        dist = np.sqrt(((col - bg) ** 2).sum(axis=2))                 # diferença de cor
+        dc = np.sqrt(((col / L[..., None] - bg / Lb[..., None]) ** 2).sum(axis=2))  # tom
+        dc[L < float(p.get("chroma_min_luma", 90))] = 0.0          # tom não confiável no quase-preto
+        dc = cv2.GaussianBlur(dc, (9, 9), 0)
+        ratio = L / Lb                                               # brilho relativo
+
+        def noise(a):
+            r = a[ring]
+            m = float(np.median(r))
+            return m, float(np.median(np.abs(r - m))) * 1.4826 + 1e-4
+
+        md, sd = noise(dist)
+        mc, sc = noise(dc)
+        mr, sr = noise(ratio)
+        t_dist = max(float(p.get("background_min_diff", 25)), md + 6.0 * sd)
+        t_dc = mc + 10.0 * sc
+        tone = dc > t_dc
+        brighter = ratio > mr + 6.0 * sr
+        # Supressão de sombra: com LUZ DE FUNDO (fundo muito claro) a peça é uma
+        # silhueta escura de mesmo tom — idêntica a uma "sombra" — e não há
+        # sombra a suprimir. Com luz de frente (fundo médio/escuro), suprime.
+        mode = str(p.get("shadow_suppression", "auto"))
+        if mode == "auto":
+            backlit = float(np.median(Lb[ring])) > 3 * 170.0
+            suppress = not backlit
+        else:
+            suppress = mode == "sim"
+        shadow = ((ratio < 1.0) & ~tone) if suppress else np.zeros_like(tone)
+        part = tone | brighter | ((dist > t_dist) & ~shadow)
+        mask = part.astype(np.uint8) * 255
+
+        k5 = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5))
+        k9 = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (9, 9))
+        mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, k5)
+        mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, k9)
+
+        # contraste p/ refinamento sub-pixel: a sombra é tratada como fundo
+        contrast = dist.copy()
+        contrast[shadow & (dist <= t_dist * 3)] = 0.0
+        scale = 255.0 / max(float(np.percentile(contrast, 99.5)), 1.0)
+        return mask, (contrast * scale).astype(np.float32)
 
     @staticmethod
     def pick_part(contours, shape, min_area, candidates=None):
@@ -305,7 +362,7 @@ class FlangeInspector:
         k = k + 1 if k % 2 == 0 else k
         return cv2.GaussianBlur(gray, (k, k), 0) if k > 1 else gray
 
-    def analyze(self, frame_bgr: np.ndarray, view: str = "superior"):
+    def analyze(self, frame_bgr: np.ndarray, view: str = "superior", background=None):
         """
         Analisa um quadro. ``view`` = "superior" (topo, etapa fresa) ou
         "lateral" (2 retângulos, etapa torno).
@@ -313,7 +370,7 @@ class FlangeInspector:
         if frame_bgr is None or frame_bgr.size == 0:
             return (SideFeatures if view == "lateral" else FlangeFeatures)(message="Quadro vazio")
         blurred = self._prepare(frame_bgr)
-        mask, contrast = self._segment(frame_bgr, blurred)
+        mask, contrast = self._segment(frame_bgr, blurred, background)
         if view == "lateral":
             return self.side.analyze(mask, contrast)
         return self._analyze_top(blurred, mask, contrast)

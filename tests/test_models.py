@@ -66,6 +66,20 @@ class TestInspector(unittest.TestCase):
         self.assertAlmostEqual(f.hub_w / PPM, 18.0, delta=0.05)
         self.assertAlmostEqual(f.total_h / PPM, 52.0, delta=0.05)
 
+    def test_background_capture_front_light(self):
+        """Luz de frente + fundo não uniforme + sombra: só funciona com o fundo
+        capturado — e aí mede corretamente (sombra ignorada)."""
+        frame = imread(self.imgs["torno_luz_frente"])
+        empty = imread(self.imgs["fundo_vazio_luz_frente"])
+        self.assertFalse(self.ins.analyze(frame, "lateral").found)       # sem fundo: recusa
+        f = self.ins.analyze(frame, "lateral", empty)
+        self.assertTrue(f.found, f.message)
+        ppm = 6.0
+        self.assertAlmostEqual(f.flange_w / ppm, 30.0, delta=0.2)
+        self.assertAlmostEqual(f.flange_h / ppm, 40.0, delta=0.2)
+        self.assertAlmostEqual(f.hub_w / ppm, 22.0, delta=0.2)
+        self.assertAlmostEqual(f.total_h / ppm, 62.0, delta=0.2)
+
     def test_side_rejects_irregular_silhouette(self):
         """Silhueta que não é feita de retângulos (sombra/reflexo): RECUSA."""
         import numpy as np

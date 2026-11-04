@@ -87,7 +87,11 @@ tests/
 | Desalinhamento do cubo | distância horizontal entre o centro do cubo e o centro da flange |
 
 **Algoritmo** (`models/side_inspector.py`):
-1. **Silhueta por diferença do fundo**: a cor do fundo é medida na moldura da imagem, e é peça tudo o que foge do ruído do fundo, **mais claro ou mais escuro**. Isso é necessário para metal iluminado pela frente, em que o cilindro tem partes muito claras e partes escuras. É escolhido o maior objeto que **não toca a borda**.
+1. **Silhueta por diferença do fundo**: cada pixel é comparado com a cor que o **fundo** teria naquele ponto.
+   - **Com fundo capturado** (botão *Capturar fundo* na Calibração, sem a peça): compara com o mesmo pixel do fundo vazio. Resolve gradientes de luz, manchas e textura. **Recomendado com luz de frente.**
+   - **Sem fundo capturado**: o fundo é modelado como um **gradiente suave**, um polinômio de 2º grau ajustado à moldura da imagem.
+   - É peça o que tem **tom de cor diferente**, é **bem mais claro** ou é muito diferente na cor. O que é só **mais escuro com o mesmo tom** é **sombra** e não conta. Com luz de fundo, essa supressão de sombra é desligada automaticamente.
+   - É escolhido o maior objeto que **não toca a borda**.
 2. **Orientação automática**: a peça pode estar **em pé, deitada ou girada em qualquer ângulo**. O retângulo mínimo da silhueta dá o eixo aproximado. As duas orientações possíveis são testadas, e vale aquela em que a parte estreita fica de um lado só da parte larga. Depois vem o ajuste fino do ângulo, degrau por degrau.
 3. **Separação dos retângulos**: as linhas com largura ≥ 90% da maior pertencem à flange. O cubo é **o degrau vizinho, de largura constante**. Se a peça tiver mais degraus, os outros entram só na **altura total** (comprimento total da peça).
 4. **Refinamento sub-pixel**: pico do gradiente com interpolação parabólica. As larguras vêm da mediana por linha. As alturas são medidas entre **retas ajustadas a cada borda**, no eixo da peça, o que as torna imunes a resíduos de inclinação.
@@ -196,6 +200,7 @@ No modo **servidor**, a opção *"zerar a coil de comando após ler"* (padrão l
 4. Em **Calibração**, calibre as **duas etapas** com referência 60 mm: a etapa torno com `referencia_lateral.png` e a etapa fresa com `referencia_superior.png`. Ou digite `10` px/mm em cada uma.
 5. Use os botões **Simulação do CLP**, seguindo o botão amarelo: *Peça do torno → Peça removida → Peça da fresa → Peça removida*.
 6. Teste reprovações trocando as imagens:
+   - **luz de frente + fundo capturado**: use `fundo_vazio_luz_frente.png` como câmera e clique em *Capturar fundo*. Depois troque para `torno_luz_frente.png`.
    - **lateral**: `torno_nok_cubo`, `torno_nok_espessura`, `torno_nok_altura_cubo`, `torno_nok_desalinhado`. Para casos que devem aprovar: `torno_ok_inclinada`, `torno_ok_invertida`. Há também `torno_3degraus_girada`, uma peça de 3 degraus deitada e girada, como a peça de teste do laboratório.
    - **superior**: `fresa_nok_furo`, `fresa_nok_hexagono`, `fresa_nok_passo`, `fresa_nok_faltando_furo`, `fresa_nok_excentrico`.
 
@@ -241,6 +246,13 @@ O OpenCV identifica as câmeras só por número (0, 1, 2...). A webcam do notebo
 **Vista lateral (torno)**: a iluminação é o fator mais importante. Use o botão **"Ver máscara"** na tela principal. Ele pinta de verde o que o sistema enxerga como peça, e o verde deve cobrir **a peça inteira e só a peça**.
 
 > ⚠️ **Lição da peça de teste (iluminação de frente + fundo de papelão)**: a metade de baixo do cilindro ficou **da mesma cor do fundo**, e a **sombra** embaixo da peça ficou escura. A borda inferior real "some" na imagem, e o sistema recusa a medida. Não é um problema de software: **a borda não está na imagem**.
+
+**Com luz de frente, capture o fundo:**
+1. Abra *Calibração*, escolha a etapa e **retire a peça**.
+2. Clique em **"Capturar fundo (SEM a peça)"**.
+3. Coloque a peça e confira com **"Ver máscara"**.
+
+Recapture sempre que mudar a luz, o fundo ou a posição da câmera. Nos testes com fundo claro/escuro e sombra, sem o fundo capturado a peça não era separada do fundo. Com o fundo capturado, a silhueta sai inteira e a sombra é ignorada, com erro de ~0,1 mm a 6 px/mm.
 
 Montagens que funcionam, da melhor para a mais simples:
 1. **Luz de fundo (backlight)**: um painel de LED difuso (ou tablet/celular com tela branca + folha de papel vegetal) **atrás da peça**. A silhueta sai escura e perfeita, sem sombra. É a montagem mais precisa.
@@ -306,6 +318,7 @@ Todas as medidas da IHM, da imagem, do CSV e dos registers Modbus estão em **mm
 | "Câmera N não encontrada" | `python tools/diagnostico_camera.py`; testar backend `dshow`/`msmf` |
 | "Peça fora do campo de visão" | peça encostando na borda da imagem: afaste a câmera |
 | Furos não detectados | aumente o contraste/iluminação; reduza "área mínima de furo" |
+| Peça não detectada com luz de frente / fundo com gradiente | **Capture o fundo**: Calibração → retire a peça → *Capturar fundo (SEM a peça)* |
 | "Silhueta irregular — verifique iluminação/fundo" | ligue **Ver máscara**: o verde deve cobrir a peça inteira e só ela. Corrija luz/fundo (ver 7.2) |
 | "Não foi possível separar os 2 retângulos" | vista lateral: cubo e flange com larguras muito parecidas (<10%) ou silhueta incompleta; verifique a luz de fundo |
 | Medidas laterais instáveis | câmera fora da altura do meio da peça (perspectiva) ou peça em distância variável |

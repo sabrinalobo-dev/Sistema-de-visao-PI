@@ -494,7 +494,9 @@ class SideInspector:
             y = top + pad + lh * (i + 1) - 6
             cv2.putText(img, f"{name}: {fmt(val)}", (8 + pad, y), cv2.FONT_HERSHEY_SIMPLEX,
                         scale, col(key), 2, cv2.LINE_AA)
-        if abs(f.angle_deg) > 0.5:
-            cv2.putText(img, f"Peca girada {f.angle_deg:+.1f} graus (compensado)", (12, img.shape[0] - 14),
+        # inclinação em relação à posição mais próxima (em pé ou deitada)
+        tilt = f.angle_deg if abs(f.angle_deg) <= 45 else f.angle_deg - np.sign(f.angle_deg) * 90
+        if abs(tilt) > 0.5:
+            cv2.putText(img, f"Peca inclinada {tilt:+.1f} graus (compensado)", (12, img.shape[0] - 14),
                         cv2.FONT_HERSHEY_SIMPLEX, 0.6, YELLOW, 2, cv2.LINE_AA)
         return img

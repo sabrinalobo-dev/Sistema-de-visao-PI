@@ -95,6 +95,49 @@ def _draw_side(ppm, flange_w=60.0, flange_h=8.0, hub_w=30.0, hub_h=10.0, hub_off
     return cv2.cvtColor(img, cv2.COLOR_GRAY2BGR)
 
 
+def _draw_side_frontlight(with_part=True, with_shadow=True, ppm=6.0, seed=0, W=1280, H=720):
+    """
+    Vista lateral com LUZ DE FRENTE (como na bancada do laboratório):
+    fundo claro em cima e escuro embaixo (transição escondida atrás da peça),
+    peça de 3 degraus deitada com a metade de baixo escura e SOMBRA embaixo.
+    Medidas: Ø30 x 40, Ø22 x 8, Ø16 x 14 mm (total 62 mm).
+    Use com o fundo vazio (with_part=False, with_shadow=False) para testar o
+    botão "Capturar fundo".
+    """
+    rng=np.random.default_rng(seed)
+    yy=np.arange(H*SS)[:,None]/SS
+    top=np.array([119,112,113],np.float32); bot=np.array([42,50,72],np.float32)
+    t=np.clip((yy-380)/30.0,0,1)[...,None]          # "parede" clara / "mesa" escura (y=380..410)
+    big = np.broadcast_to(top*(1-t)+bot*t,(H*SS,W*SS,3)).copy()
+    k=ppm*SS; cx=640*SS; cy=360*SS
+    steps=[(30,40),(22,8),(16,14)]                     # (diâmetro, comprimento) mm, eixo horizontal
+    x=cx-31*k
+    if with_shadow:   # sombra sob a peça (mesmo tom do fundo, mais escura)
+        y0=int(cy+15*k); cv2.rectangle(big,(int(x),y0),(int(x+62*k),int(y0+5*k)),(0,0,0),-1)
+        sh=big.copy(); 
+    if with_part:
+        for d,l in steps:
+            x0,x1=int(x),int(x+l*k); y0,y1=int(cy-d/2*k),int(cy+d/2*k)
+            for yi in range(y0,y1):
+                u=(yi-y0)/(y1-y0)                       # 0 = topo, 1 = base
+                if u<0.35: c=np.array([250,248,240])
+                elif u<0.6: c=np.array([205,195,185])*(1-(u-0.35)/0.25)+np.array([150,160,160])*((u-0.35)/0.25)
+                else: c=np.array([150,160,160])*(1-(u-0.6)/0.4)+np.array([92,118,122])*((u-0.6)/0.4)
+                big[yi,x0:x1]=c
+            x+=l*k
+    if with_shadow:
+        m=np.zeros(big.shape[:2],np.uint8); y0=int(cy+15*k); cv2.rectangle(m,(int(cx-31*k),y0),(int(cx+31*k),int(y0+5*k)),255,-1)
+        if with_part:
+            pm=np.zeros_like(m); xx=cx-31*k
+            for d,l in steps: cv2.rectangle(pm,(int(xx),int(cy-d/2*k)),(int(xx+l*k),int(cy+d/2*k)),255,-1); xx+=l*k
+            m[pm>0]=0
+        bgv=np.broadcast_to(top*(1-t)+bot*t,(H*SS,W*SS,3))
+        big[m>0]=bgv[m>0]*0.35
+    img=cv2.resize(big,(W,H),interpolation=cv2.INTER_AREA)
+    img=cv2.GaussianBlur(img,(3,3),0.8)+rng.normal(0,3,(H,W,3))
+    return np.clip(img,0,255).astype(np.uint8)
+
+
 def generate(out_dir="imagens_teste", ppm=10.0, ref=60.0):
     os.makedirs(out_dir, exist_ok=True)
     nominal = dict(outer_d=60.0, bore_d=12.0)
@@ -113,6 +156,9 @@ def generate(out_dir="imagens_teste", ppm=10.0, ref=60.0):
         # peça de 3 degraus deitada e girada (como a peça de teste do laboratório)
         "torno_3degraus_girada": _draw_side(ppm, flange_w=24.0, flange_h=30.0, hub_w=18.0,
                                             hub_h=10.0, extra_step=(12.0, 12.0), angle_deg=-58.0),
+        # luz de frente: frame com a peça + fundo vazio (botão "Capturar fundo")
+        "torno_luz_frente": _draw_side_frontlight(True, True, seed=1),
+        "fundo_vazio_luz_frente": _draw_side_frontlight(False, False, seed=2),
         # Após a fresadora — VISTA SUPERIOR
         "fresa_ok": _draw_flange(ppm, **nominal, hex_af=26.0, hex_rot=0.0, holes_d=5.0, pcd=46.0),
         "fresa_nok_excentrico": _draw_flange(ppm, **nominal, hex_af=26.0, holes_d=5.0, pcd=46.0,
