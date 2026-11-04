@@ -48,6 +48,10 @@ DEFAULT_CONFIG = {
         # Índice da câmera (0, 1, 2...) OU caminho de um arquivo de imagem/vídeo
         # (útil para testar sem a câmera).
         "source": "0",
+        # Parte do NOME da câmera a procurar (ex.: "C270"). Se encontrada, tem
+        # prioridade sobre o índice — assim o sistema não pega a webcam do
+        # notebook mesmo que a numeração mude. Deixe vazio para usar só o índice.
+        "device_name": "C270",
         # auto | dshow (Windows) | msmf (Windows) | v4l2 (Linux)
         "backend": "auto",
         "width": 1280,

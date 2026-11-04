@@ -39,11 +39,12 @@ views/       (somente interface: emite sinais e exibe dados)
 controllers/ (liga Models e Views, gerencia hardware em threads)
   main_controller.py         -> orquestra tudo
   camera_thread.py           -> aquisição + análise (QThread)
+  camera_discovery.py        -> nomes das câmeras / seleção pelo nome
   modbus_controller.py       -> comunicação com o CLP (QThread)
 tools/
   simulador_clp.py           -> simulador de CLP via Modbus TCP real
   gerar_imagens_teste.py     -> imagens sintéticas da flange (OK e NOK)
-  diagnostico_camera.py      -> procura câmeras conectadas
+  diagnostico_camera.py      -> lista câmeras (índice, nome, resolução)
 tests/
   test_models.py             -> testes unitários (visão + fluxo)
   integracao_app.py          -> app completa + Modbus servidor/cliente
@@ -177,7 +178,18 @@ python tests/integracao_app.py             # app completa + Modbus servidor e cl
 
 ---
 
-## 7. Montagem da câmera e iluminação (importante para a precisão)
+## 7. Seleção da câmera (C270 x webcam do notebook)
+
+O OpenCV identifica as câmeras só por número (0, 1, 2...). A webcam do notebook costuma ser a 0, e o número **muda** quando a C270 troca de porta USB. Por isso o sistema escolhe a câmera pelo **nome**:
+
+- **Configurações → Câmera → "Nome da câmera"** vem com o padrão `C270`. Ao iniciar, o sistema procura uma câmera cujo nome contenha esse texto (ex.: *Logitech HD Webcam C270*) e usa o índice dela.
+- O botão **"Procurar câmeras"** lista todas as câmeras conectadas, com índice, nome e resolução. Ao escolher uma, nome e índice são preenchidos.
+- **Se a C270 não estiver conectada**, o sistema **não abre outra câmera no lugar**. O status fica vermelho e uma inspeção pedida pelo CLP vai para FALHA (saída `erro`). Isso evita medir com a webcam do notebook.
+- Os nomes no Windows vêm da biblioteca `pygrabber` (já incluída no `requirements.txt`). Sem ela, o sistema usa o índice configurado e avisa no log.
+- Para conferir no terminal: `python tools/diagnostico_camera.py`.
+- Para usar só o índice, deixe "Nome da câmera" vazio.
+
+## 7.1 Montagem da câmera e iluminação (importante para a precisão)
 
 - **Câmera perpendicular** à peça, com suporte rígido. Inclinação causa elipse e erro de medida.
 - **Fundo escuro e fosco** (EVA ou feltro preto) e **iluminação difusa por cima** (ring light de LED ou domo). Evite reflexos especulares no metal.
@@ -207,7 +219,9 @@ python tests/integracao_app.py             # app completa + Modbus servidor e cl
 
 | Sintoma | Verificar |
 |---|---|
-| "Câmera 0 não encontrada" | `python tools/diagnostico_camera.py`; testar backend `dshow`/`msmf` |
+| Abre a webcam do notebook | preencha "Nome da câmera" = `C270` (ou use "Procurar câmeras"); confirme que o `pygrabber` está instalado |
+| "'C270' não encontrada" | C270 desconectada ou com outro nome: veja `python tools/diagnostico_camera.py` |
+| "Câmera N não encontrada" | `python tools/diagnostico_camera.py`; testar backend `dshow`/`msmf` |
 | "Peça fora do campo de visão" | peça encostando na borda da imagem: afaste a câmera |
 | Furos não detectados | aumente o contraste/iluminação; reduza "área mínima de furo" |
 | Cubo/hexágono sem medida | contraste insuficiente entre a face do cubo e a flange: ajuste a luz ou reduza "gradiente mínimo" |

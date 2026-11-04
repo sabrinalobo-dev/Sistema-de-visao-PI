@@ -23,6 +23,7 @@ from datetime import datetime
 
 from PySide6.QtCore import QTimer
 
+from controllers.camera_discovery import resolve_camera_config, scan_cameras
 from controllers.camera_thread import CameraThread, bgr_to_qimage
 from controllers.modbus_controller import ModbusController
 from models.config_model import CHARACTERISTICS, REGISTER_ORDER, STAGES, ConfigModel
@@ -51,6 +52,7 @@ class MainController:
         self._calib_dialog = None
         self._last_result: InspectionResult = None
         self._busy_tags = set()             # pedidos de análise em andamento
+        self._camera_name_ok = True
 
         # Timeout de inspeção (câmera travada, peça não chega etc.)
         self._timeout = QTimer()
@@ -89,7 +91,11 @@ class MainController:
 
     # ============================================================ threads
     def _start_camera(self):
-        self.camera = CameraThread(self.config.section("camera"), self.config.section("processing"))
+        cam_cfg, msg, name_ok = resolve_camera_config(self.config.section("camera"))
+        if msg:
+            self.view.append_log(msg)
+        self._camera_name_ok = name_ok
+        self.camera = CameraThread(cam_cfg, self.config.section("processing"))
         self.camera.set_ppm(self.measurement.pixels_per_mm)
         self.camera.set_live_stage(self.flow.current_stage or "torno")
         self.camera.frame_ready.connect(self.view.display_frame)
@@ -200,6 +206,10 @@ class MainController:
         return True
 
     def _on_camera_status(self, ok: bool, msg: str):
+        if ok and not self._camera_name_ok:   # aberta pelo índice, nome não verificado
+            name = self.config.section("camera").get("device_name", "")
+            msg = f"{msg} — '{name}' NÃO encontrada!"
+            ok = False   # chip vermelho: provavelmente é a câmera errada
         self.view.set_camera_status(ok, msg)
         self.view.append_log(f"Câmera: {msg}")
 
@@ -316,8 +326,24 @@ class MainController:
                 self.view.show_message("Configurações", "Senha incorreta.", True)
                 return
         dlg = SettingsDialog(copy.deepcopy(self.config.data), CHARACTERISTICS, STAGES, self.view)
+        dlg.scan_cameras_requested.connect(lambda: self._scan_cameras(dlg))
         if dlg.exec():
             self._apply_settings(dlg.get_config())
+
+    def _scan_cameras(self, dlg):
+        """Lista as câmeras conectadas. A câmera em uso é liberada durante a
+        busca (senão ela apareceria como 'não abriu') e reaberta em seguida."""
+        if self.camera is not None:
+            self.camera.stop()
+            self.camera = None
+        try:
+            cams = scan_cameras()
+        finally:
+            self._start_camera()
+        dlg.set_camera_list(cams)
+        for c in cams:
+            self.view.append_log(f"Câmera encontrada: [{c['index']}] {c['name']} "
+                                 f"{'%dx%d' % (c['width'], c['height']) if c['ok'] else '(não abriu)'}")
 
     def _apply_settings(self, new_cfg: dict):
         # A calibração é gerida pelo diálogo próprio; preserva o valor atual

@@ -81,6 +81,8 @@ class CameraThread(QThread):
     def _open_source(self):
         """Retorna (captura ou None, imagem estática ou None, descrição)."""
         src = str(self.cam_cfg.get("source", "0")).strip()
+        if self.cam_cfg.get("missing_device"):
+            return None, None, f"'{self.cam_cfg['missing_device']}' não encontrada"
 
         if not src.isdigit():                       # arquivo para testes
             if src.lower().endswith(IMAGE_EXT):
@@ -106,7 +108,8 @@ class CameraThread(QThread):
             cap.release()
             return None, None, f"Câmera {index} abriu mas não envia imagem"
         w, h = frame.shape[1], frame.shape[0]
-        return cap, None, f"Câmera {index} ({w}x{h})"
+        label = self.cam_cfg.get("device_label") or f"Câmera {index}"
+        return cap, None, f"{label} [índice {index}, {w}x{h}]"
 
     def _apply_camera_settings(self, cap) -> None:
         c = self.cam_cfg

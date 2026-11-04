@@ -1,6 +1,7 @@
 {
     "camera": {
         "source": "0",
+        "device_name": "C270",
         "backend": "auto",
         "width": 1280,
         "height": 720,

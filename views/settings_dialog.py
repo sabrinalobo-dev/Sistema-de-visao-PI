@@ -7,7 +7,8 @@ em ``get_config()``. Quem grava e aplica é o Controller.
 """
 import copy
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, Signal
+from PySide6.QtGui import QCursor
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFileDialog,
     QFormLayout, QGridLayout, QGroupBox, QHBoxLayout, QHeaderView, QLabel, QLineEdit,
@@ -51,6 +52,8 @@ def _help(text):
 
 
 class SettingsDialog(QDialog):
+    scan_cameras_requested = Signal()     # o Controller faz a busca no hardware
+
     def __init__(self, config: dict, characteristics: dict, stages: dict, parent=None):
         super().__init__(parent)
         self.setWindowTitle("Configurações do sistema")
@@ -91,9 +94,29 @@ class SettingsDialog(QDialog):
         row.addWidget(src, 1)
         row.addWidget(btn)
         self._w[("camera", "source")] = src
-        f.addRow("Fonte (índice ou arquivo):", row)
-        f.addRow("", _help("Use 0, 1, 2... para a webcam (C270). Para testar sem câmera, "
-                           "informe o caminho de uma imagem (.png/.jpg) ou vídeo."))
+        self._src_edit = src
+
+        # --- lista de câmeras conectadas
+        self.cmb_cams = QComboBox()
+        self.cmb_cams.addItem("(clique em 'Procurar câmeras')", None)
+        self.cmb_cams.activated.connect(self._on_camera_chosen)
+        self.btn_scan = QPushButton("Procurar câmeras")
+        self.btn_scan.clicked.connect(self._on_scan)
+        row_cam = QHBoxLayout()
+        row_cam.addWidget(self.cmb_cams, 1)
+        row_cam.addWidget(self.btn_scan)
+        f.addRow("Câmeras conectadas:", row_cam)
+
+        name = QLineEdit(str(c.get("device_name", "")))
+        name.setPlaceholderText("ex.: C270  (vazio = usar só o índice)")
+        self._w[("camera", "device_name")] = name
+        self._name_edit = name
+        f.addRow("Nome da câmera (contém):", name)
+        f.addRow("Índice ou arquivo:", row)
+        f.addRow("", _help("Com o NOME preenchido, o sistema procura a câmera pelo nome ao iniciar "
+                           "e usa o índice dela — não importa a porta USB. O índice só é usado se "
+                           "o nome não for encontrado. Para testar sem câmera, informe o caminho "
+                           "de uma imagem (.png/.jpg) ou vídeo."))
         self._add(f, "camera", "backend", "Backend:", _combo(["auto", "dshow", "msmf", "v4l2"], c["backend"]))
         self._add(f, "camera", "width", "Largura (px):", _spin(c["width"], 160, 1920, 16))
         self._add(f, "camera", "height", "Altura (px):", _spin(c["height"], 120, 1080, 16))
@@ -242,6 +265,43 @@ class SettingsDialog(QDialog):
         f.addRow("", _help("Se desmarcado, o fluxo segue para a etapa da fresadora mesmo "
                            "quando a peça foi reprovada no torno."))
         return w
+
+    # ------------------------------------------------------------ câmeras
+    def _on_scan(self):
+        self.btn_scan.setEnabled(False)
+        self.btn_scan.setText("Procurando...")
+        self.setCursor(QCursor(Qt.WaitCursor))
+        self.repaint()
+        self.scan_cameras_requested.emit()
+
+    def set_camera_list(self, cams: list) -> None:
+        """Chamado pelo Controller com o resultado da busca."""
+        self.unsetCursor()
+        self.btn_scan.setEnabled(True)
+        self.btn_scan.setText("Procurar câmeras")
+        self.cmb_cams.clear()
+        if not cams:
+            self.cmb_cams.addItem("Nenhuma câmera encontrada", None)
+            return
+        self.cmb_cams.addItem(f"{len(cams)} câmera(s) — selecione...", None)
+        for c in cams:
+            res = f"{c['width']}x{c['height']}" if c["ok"] else "não abriu"
+            self.cmb_cams.addItem(f"[{c['index']}] {c['name']}  ({res})", c)
+        # pré-seleciona a que corresponde ao nome configurado
+        part = self._name_edit.text().strip().lower()
+        for i in range(1, self.cmb_cams.count()):
+            if part and part in self.cmb_cams.itemData(i)["name"].lower():
+                self.cmb_cams.setCurrentIndex(i)
+                break
+        self.cmb_cams.showPopup()
+
+    def _on_camera_chosen(self, i: int):
+        c = self.cmb_cams.itemData(i)
+        if not c:
+            return
+        self._src_edit.setText(str(c["index"]))
+        generic = c["name"].startswith("Câmera ")
+        self._name_edit.setText("" if generic else c["name"])
 
     # ------------------------------------------------------------ helpers
     def _add(self, form, section, key, label, widget):
