@@ -1,0 +1,189 @@
+"""
+Model de configuração do sistema.
+
+Responsável por carregar/salvar o arquivo ``config/config.json``.
+Não depende de nenhuma biblioteca de interface (Qt) — apenas Python puro.
+
+Se o arquivo não existir, ele é criado com os valores padrão definidos em
+``DEFAULT_CONFIG``. Se existir mas estiver faltando alguma chave (por exemplo,
+após uma atualização do software), as chaves ausentes são completadas com os
+valores padrão, sem apagar o que o usuário já configurou.
+"""
+import copy
+import json
+import os
+
+# ---------------------------------------------------------------------------
+# Características medidas em cada etapa
+# ---------------------------------------------------------------------------
+# chave -> (rótulo exibido na IHM, unidade)
+CHARACTERISTICS = {
+    "diametro_externo":      ("Ø Externo", "mm"),
+    "diametro_furo_central": ("Ø Furo central", "mm"),
+    "diametro_cubo":         ("Ø Cubo", "mm"),
+    "concentricidade":       ("Concentricidade", "mm"),
+    "hexagono_entre_faces":  ("Hexágono (entre faces)", "mm"),
+    "quantidade_furos":      ("Quantidade de furos", "un"),
+    "diametro_furos":        ("Ø Furos (pior caso)", "mm"),
+    "diametro_primitivo":    ("Ø Primitivo furos (PCD)", "mm"),
+    "erro_passo_angular":    ("Erro passo angular", "°"),
+}
+
+# Ordem fixa usada para escrever as medições nos holding registers do Modbus
+REGISTER_ORDER = list(CHARACTERISTICS.keys())
+
+STAGES = {
+    "torno": "Após Torno",
+    "fresa": "Após Fresadora",
+}
+
+
+def _tol(enabled, nominal, tol_inf, tol_sup):
+    """Cria o dicionário de tolerância de uma característica."""
+    return {"enabled": enabled, "nominal": nominal, "tol_inf": tol_inf, "tol_sup": tol_sup}
+
+
+DEFAULT_CONFIG = {
+    "camera": {
+        # Índice da câmera (0, 1, 2...) OU caminho de um arquivo de imagem/vídeo
+        # (útil para testar sem a câmera).
+        "source": "0",
+        # auto | dshow (Windows) | msmf (Windows) | v4l2 (Linux)
+        "backend": "auto",
+        "width": 1280,
+        "height": 720,
+        "auto_exposure": True,
+        "exposure": -6,       # Só é usado se auto_exposure = False (DirectShow: -13 a -1)
+        "brightness": 128,
+        "contrast": 32,
+        "gain": 0,
+    },
+    "processing": {
+        "blur_kernel": 5,                 # Filtro Gaussiano (ímpar)
+        "threshold_mode": "otsu",         # otsu | fixo
+        "threshold_value": 120,           # usado no modo "fixo"
+        "polarity": "auto",               # auto | peca_clara | peca_escura
+        "min_part_area_px": 20000,        # área mínima da silhueta da peça
+        "min_hole_area_px": 40,           # área mínima para considerar um furo
+        "min_hole_circularity": 0.65,     # 1.0 = círculo perfeito
+        "frames_per_inspection": 7,       # mediana de N quadros por inspeção
+        "caliper_min_gradient": 12.0,     # gradiente mínimo para aceitar a borda do cubo
+        "live_overlay": True,             # desenha as medições no vídeo ao vivo
+        "inspection_timeout_s": 10.0,
+    },
+    "calibration": {
+        "pixels_per_mm": 0.0,
+        "reference_diameter_mm": 60.0,
+        "date": "",
+    },
+    "modbus": {
+        # simulacao | servidor (PC é escravo) | cliente (PC é mestre)
+        "mode": "simulacao",
+        "host": "0.0.0.0",      # servidor: interface de escuta / cliente: IP do CLP
+        "port": 502,
+        "unit_id": 1,
+        "poll_ms": 100,
+        "timeout_s": 1.0,
+        # Endereços (base 0) das COILS
+        "inputs": {               # CLP -> PC
+            "inspecao_torno": 0,  # robô colocou a peça vinda do torno
+            "peca_removida": 1,   # robô removeu a peça
+            "inspecao_fresa": 2,  # robô colocou a peça vinda da fresadora
+            "reset_falha": 3,
+        },
+        "outputs": {              # PC -> CLP
+            "pronto": 10,
+            "ocupado": 11,
+            "aprovado": 12,
+            "reprovado": 13,
+            "concluida": 14,
+            "erro": 15,
+            "heartbeat": 16,
+        },
+        # Modo servidor: após ler uma coil de comando = 1, o PC a zera
+        # (confirmação de recebimento). O CLP só precisa escrever 1.
+        "auto_clear_inputs": True,
+        "write_registers": True,
+        "registers_base": 0,      # holding registers com estado + medições (x100)
+    },
+    "tolerances": {
+        "torno": {
+            "diametro_externo":      _tol(True, 60.0, -0.20, 0.20),
+            "diametro_furo_central": _tol(True, 12.0, -0.10, 0.15),
+            "diametro_cubo":         _tol(True, 30.0, -0.20, 0.20),
+            "concentricidade":       _tol(True, 0.0, 0.0, 0.30),
+        },
+        "fresa": {
+            "diametro_externo":      _tol(True, 60.0, -0.20, 0.20),
+            "diametro_furo_central": _tol(True, 12.0, -0.10, 0.15),
+            "hexagono_entre_faces":  _tol(True, 26.0, -0.20, 0.20),
+            "quantidade_furos":      _tol(True, 6, 0, 0),
+            "diametro_furos":        _tol(True, 5.0, -0.10, 0.15),
+            "diametro_primitivo":    _tol(True, 46.0, -0.20, 0.20),
+            "erro_passo_angular":    _tol(True, 0.0, 0.0, 1.0),
+        },
+    },
+    "system": {
+        "password": "1234",
+        "save_images": True,
+        "output_dir": "resultados",
+        # Se a peça for REPROVADA após o torno, o robô normalmente a descarta.
+        # True  -> após a remoção volta a aguardar uma nova peça do torno.
+        # False -> segue o fluxo e aguarda a peça da fresadora mesmo assim.
+        "restart_after_torno_reject": True,
+    },
+}
+
+
+def _deep_merge(defaults: dict, loaded: dict) -> dict:
+    """Mescla recursivamente: mantém valores carregados e completa os ausentes."""
+    result = copy.deepcopy(defaults)
+    for key, value in loaded.items():
+        if key in result and isinstance(result[key], dict) and isinstance(value, dict):
+            result[key] = _deep_merge(result[key], value)
+        else:
+            result[key] = value
+    return result
+
+
+class ConfigModel:
+    """Acesso centralizado à configuração (leitura/gravação em JSON)."""
+
+    def __init__(self, path: str = None):
+        base_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        self.base_dir = base_dir
+        self.path = path or os.path.join(base_dir, "config", "config.json")
+        self.data = copy.deepcopy(DEFAULT_CONFIG)
+        self.load()
+
+    # ------------------------------------------------------------------ I/O
+    def load(self) -> None:
+        if os.path.exists(self.path):
+            try:
+                with open(self.path, "r", encoding="utf-8") as f:
+                    loaded = json.load(f)
+                self.data = _deep_merge(DEFAULT_CONFIG, loaded)
+            except (OSError, json.JSONDecodeError) as exc:
+                print(f"[CONFIG] Erro ao ler {self.path}: {exc}. Usando padrão.")
+                self.data = copy.deepcopy(DEFAULT_CONFIG)
+        self.save()  # garante que o arquivo exista e esteja completo
+
+    def save(self) -> None:
+        os.makedirs(os.path.dirname(self.path), exist_ok=True)
+        with open(self.path, "w", encoding="utf-8") as f:
+            json.dump(self.data, f, indent=4, ensure_ascii=False)
+
+    def replace(self, new_data: dict) -> None:
+        """Substitui toda a configuração (usado pelo diálogo de configurações)."""
+        self.data = _deep_merge(DEFAULT_CONFIG, new_data)
+        self.save()
+
+    # ------------------------------------------------------------ atalhos
+    def section(self, name: str) -> dict:
+        return self.data[name]
+
+    def output_dir(self) -> str:
+        out = self.data["system"]["output_dir"]
+        if not os.path.isabs(out):
+            out = os.path.join(self.base_dir, out)
+        return out

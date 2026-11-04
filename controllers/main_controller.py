@@ -1,0 +1,333 @@
+"""
+Controller principal: liga Models <-> Views <-> threads de hardware.
+
+Fluxo de dados
+--------------
+  CLP ──Modbus──> ModbusController.inputs_changed ──> InspectionFlowModel.process_inputs
+                                                        │ (borda de subida)
+                                                        v
+                                        on_request_inspection("torno"/"fresa")
+                                                        │
+  CameraThread.request_analysis(N quadros) <────────────┘
+        │ (mediana de N análises do FlangeInspector)
+        v
+  analysis_ready ──> MeasurementModel.evaluate (mm + tolerâncias)
+                     HistoryModel.record (CSV + imagem)
+                     MainView (resultado, tabela, imagem)
+                     InspectionFlowModel.inspection_finished(aprovado?)
+                                                        │
+                     on_state_changed ──> ModbusController.set_outputs ──> CLP
+"""
+import copy
+from datetime import datetime
+
+from PySide6.QtCore import QTimer
+
+from controllers.camera_thread import CameraThread, bgr_to_qimage
+from controllers.modbus_controller import ModbusController
+from models.config_model import CHARACTERISTICS, REGISTER_ORDER, STAGES, ConfigModel
+from models.flange_inspector import FlangeInspector
+from models.history_model import HistoryModel
+from models.inspection_flow_model import STATE_TEXT, FlowState, InspectionFlowModel
+from models.measurement_model import InspectionResult, MeasurementModel
+from views.calibration_dialog import CalibrationDialog
+from views.main_view import MainView
+from views.settings_dialog import SettingsDialog
+
+INSPECTING = (FlowState.INSPECIONANDO_TORNO, FlowState.INSPECIONANDO_FRESA)
+
+
+class MainController:
+    def __init__(self, config: ConfigModel, measurement: MeasurementModel,
+                 flow: InspectionFlowModel, history: HistoryModel, view: MainView):
+        self.config = config
+        self.measurement = measurement
+        self.flow = flow
+        self.history = history
+        self.view = view
+
+        self.camera = None
+        self.modbus = None
+        self._calib_dialog = None
+        self._last_result: InspectionResult = None
+        self._busy_tags = set()             # pedidos de análise em andamento
+
+        # Timeout de inspeção (câmera travada, peça não chega etc.)
+        self._timeout = QTimer()
+        self._timeout.setSingleShot(True)
+        self._timeout.timeout.connect(self._on_inspection_timeout)
+
+        # LED de heartbeat na IHM (o heartbeat real é gerado na thread Modbus)
+        self._hb = False
+        self._hb_timer = QTimer()
+        self._hb_timer.timeout.connect(self._blink_heartbeat)
+        self._hb_timer.start(500)
+
+        # ---- View -> Controller
+        v = self.view
+        v.settings_clicked.connect(self.open_settings)
+        v.calibration_clicked.connect(self.open_calibration)
+        v.manual_inspection_clicked.connect(self.manual_inspection)
+        v.reset_clicked.connect(self.reset_fault)
+        v.save_image_clicked.connect(self.save_snapshot)
+        v.simulate_signal.connect(self._on_simulate)
+        v.live_stage_changed.connect(lambda st: self.camera and self.camera.set_live_stage(st))
+
+        # ---- Model (flow) -> Controller
+        self.flow.on_state_changed.append(self._on_flow_state)
+        self.flow.on_request_inspection.append(self._on_flow_request_inspection)
+        self.flow.on_log.append(self.view.append_log)
+
+        # ---- Inicialização
+        self.view.set_calibration_status(self.measurement.pixels_per_mm)
+        self._start_camera()
+        self._start_modbus()
+        self._on_flow_state(self.flow.state)
+        self.view.append_log("Sistema iniciado.")
+        if not self.measurement.is_calibrated():
+            self.view.append_log("ATENÇÃO: sistema não calibrado — use o botão 'Calibração'.")
+
+    # ============================================================ threads
+    def _start_camera(self):
+        self.camera = CameraThread(self.config.section("camera"), self.config.section("processing"))
+        self.camera.set_ppm(self.measurement.pixels_per_mm)
+        self.camera.set_live_stage(self.flow.current_stage or "torno")
+        self.camera.frame_ready.connect(self.view.display_frame)
+        self.camera.analysis_ready.connect(self._on_analysis_ready)
+        self.camera.status_changed.connect(self._on_camera_status)
+        self.camera.start()
+
+    def _start_modbus(self):
+        cfg = self.config.section("modbus")
+        self.modbus = ModbusController(cfg)
+        self.modbus.inputs_changed.connect(self._on_modbus_inputs)
+        self.modbus.connection_changed.connect(self.view.set_modbus_status)
+        self.modbus.log.connect(self.view.append_log)
+        self.view.set_simulation_visible(cfg.get("mode") == "simulacao")
+        self.modbus.start()
+        self._push_outputs()
+
+    def _stop_threads(self):
+        for t in (self.camera, self.modbus):
+            if t is not None:
+                t.stop()
+        self.camera = self.modbus = None
+        self._busy_tags.clear()
+
+    def cleanup(self):
+        self._timeout.stop()
+        self._hb_timer.stop()
+        self._stop_threads()
+
+    # ============================================================ Modbus
+    def _on_modbus_inputs(self, inputs: dict):
+        self.view.set_inputs(inputs)
+        self.flow.process_inputs(inputs)
+
+    def _on_simulate(self, name: str):
+        if self.modbus is not None:
+            self.view.append_log(f"[SIMULAÇÃO] pulso em '{name}'")
+            self.modbus.simulate_pulse(name)
+
+    def _push_outputs(self):
+        outs = self.flow.outputs()
+        self.view.set_outputs({**outs, "heartbeat": self._hb})
+        if self.modbus is not None:
+            self.modbus.set_outputs(outs)
+            self.modbus.set_registers(self._build_registers())
+
+    def _build_registers(self):
+        """Holding registers: estado, resultado, etapa, contadores e medições x100."""
+        res = self.flow.last_result
+        stage = self.flow.current_stage
+        c = self.flow.count
+        regs = [self.flow.state.value, 0 if res is None else (1 if res else 2),
+                {"torno": 1, "fresa": 2}.get(stage, 0),
+                c["torno_ok"], c["torno_nok"], c["fresa_ok"], c["fresa_nok"], 0, 0, 0]
+        values = {}
+        if self._last_result is not None:
+            values = {ch.key: ch.value for ch in self._last_result.characteristics}
+        for key in REGISTER_ORDER:
+            v = values.get(key)
+            regs.append(0 if v is None else int(round(v * 100)))
+        return regs
+
+    def _blink_heartbeat(self):
+        self._hb = not self._hb
+        self.view.set_outputs({**self.flow.outputs(), "heartbeat": self._hb})
+
+    # ============================================================ fluxo
+    def _on_flow_state(self, state: FlowState):
+        self.view.set_flow(STATE_TEXT[state], self.flow.current_step_index(),
+                           fault=state == FlowState.FALHA)
+        self.view.set_counters(self.flow.count)
+        stage = self.flow.current_stage
+        if stage:
+            self.view.set_stage_selector(stage)
+            if self.camera is not None:
+                self.camera.set_live_stage(stage)
+        if state in INSPECTING:
+            self.view.set_result("inspecionando", "INSPECIONANDO", STAGES[stage])
+            self.view.show_live_tab()
+        elif state == FlowState.FALHA:
+            self.view.set_result("falha", "FALHA", self.flow.fault_message)
+        elif state == FlowState.AGUARDANDO_TORNO and self._last_result is None:
+            self.view.set_result("aguardando", "AGUARDANDO", STATE_TEXT[state])
+        self._push_outputs()
+
+    def _on_flow_request_inspection(self, stage: str):
+        n = int(self.config.section("processing").get("frames_per_inspection", 7))
+        timeout_s = float(self.config.section("processing").get("inspection_timeout_s", 10))
+        self._request(f"auto:{stage}", n)
+        self._timeout.start(int(timeout_s * 1000))
+
+    def _on_inspection_timeout(self):
+        if self.flow.state in INSPECTING:
+            self._busy_tags.clear()
+            self.flow.fault("Tempo de inspeção esgotado (câmera não respondeu)")
+
+    def reset_fault(self):
+        self._timeout.stop()
+        self._last_result = None
+        self.flow.reset()
+
+    # ============================================================ visão
+    def _request(self, tag: str, n_frames: int) -> bool:
+        if self.camera is None:
+            return False
+        self._busy_tags.add(tag)
+        self.camera.request_analysis(tag, n_frames)
+        return True
+
+    def _on_camera_status(self, ok: bool, msg: str):
+        self.view.set_camera_status(ok, msg)
+        self.view.append_log(f"Câmera: {msg}")
+
+    def _on_analysis_ready(self, tag: str, frame, feats):
+        self._busy_tags.discard(tag)
+        if tag == "calib":
+            self._finish_calibration(feats)
+            return
+        origin, stage = tag.split(":", 1)
+        if origin == "auto":
+            self._timeout.stop()
+            if self.flow.state not in INSPECTING:
+                return   # chegou atrasado (ex.: depois de um reset)
+            if feats.message.startswith("Sem câmera"):
+                self.flow.fault(feats.message)
+                return
+
+        tol = self.config.section("tolerances")[stage]
+        result = self.measurement.evaluate(feats, stage, tol)
+        overlay = FlangeInspector.draw_overlay(frame, feats, stage, self.measurement.pixels_per_mm,
+                                               result.characteristics)
+        self._last_result = result
+
+        try:
+            self.history.record(result, overlay, origin="automatico" if origin == "auto" else "manual")
+        except OSError as exc:
+            self.view.append_log(f"Erro ao gravar histórico: {exc}")
+
+        self._show_result(result, overlay, manual=(origin != "auto"))
+        if origin == "auto":
+            self.flow.inspection_finished(result.approved)
+            self.view.set_counters(self.flow.count)
+        self._push_outputs()
+
+    def _show_result(self, result: InspectionResult, overlay, manual: bool):
+        prefix = "[MANUAL] " if manual else ""
+        title = "APROVADO" if result.approved else "REPROVADO"
+        sub = f"{prefix}{STAGES[result.stage]} — {result.timestamp:%H:%M:%S}"
+        if not result.approved:
+            sub += "\n" + (", ".join(result.failed_items()) or result.message)
+        self.view.set_result("aprovado" if result.approved else "reprovado", title, sub)
+        rows = [{
+            "label": c.label, "unit": c.unit, "nominal": c.nominal, "lower": c.lower,
+            "upper": c.upper, "value_text": c.value_text(), "ok": c.ok, "enabled": c.enabled,
+        } for c in result.characteristics]
+        self.view.show_measurements(f"{prefix}{STAGES[result.stage]} — {result.message}", rows)
+        self.view.display_inspection_image(bgr_to_qimage(overlay))
+        self.view.append_log(f"{prefix}Inspeção {STAGES[result.stage]}: {result.message}")
+
+    def manual_inspection(self, stage: str):
+        if self.flow.state in INSPECTING or self._busy_tags:
+            self.view.append_log("Inspeção manual ignorada: já existe uma análise em andamento.")
+            return
+        n = int(self.config.section("processing").get("frames_per_inspection", 7))
+        self.view.set_result("inspecionando", "INSPECIONANDO", f"[MANUAL] {STAGES[stage]}")
+        self._request(f"manual:{stage}", n)
+
+    def save_snapshot(self):
+        if self.camera is None or self.camera.last_frame() is None:
+            self.view.append_log("Sem imagem para salvar.")
+            return
+        path = self.history.save_image(self.camera.last_frame(), "captura")
+        self.view.append_log(f"Imagem salva: {path}")
+
+    # ============================================================ calibração
+    def open_calibration(self):
+        cal = self.config.section("calibration")
+        dlg = CalibrationDialog(self.measurement.pixels_per_mm, cal["reference_diameter_mm"], self.view)
+        dlg.measure_requested.connect(self._start_calibration_measure)
+        dlg.apply_requested.connect(self._apply_calibration)
+        self._calib_dialog = dlg
+        dlg.exec()
+        self._calib_dialog = None
+
+    def _start_calibration_measure(self, ref_mm: float):
+        n = max(10, int(self.config.section("processing").get("frames_per_inspection", 7)))
+        if not self._request("calib", n) and self._calib_dialog:
+            self._calib_dialog.show_measurement(0, 0, "câmera indisponível")
+
+    def _finish_calibration(self, feats):
+        if self._calib_dialog is None:
+            return
+        if not feats.found or feats.outer is None:
+            self._calib_dialog.show_measurement(0, 0, feats.message or "referência não encontrada")
+            return
+        ref = self._calib_dialog.reference_mm()
+        ppm = self.measurement.compute_ppm(feats.outer.d, ref)
+        self._calib_dialog.show_measurement(feats.outer.d, ppm)
+
+    def _apply_calibration(self, ppm: float):
+        self.measurement.set_calibration(ppm)
+        cal = self.config.section("calibration")
+        cal["pixels_per_mm"] = ppm
+        if self._calib_dialog is not None:
+            cal["reference_diameter_mm"] = self._calib_dialog.reference_mm()
+        cal["date"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        self.config.save()
+        if self.camera is not None:
+            self.camera.set_ppm(ppm)
+        self.view.set_calibration_status(ppm)
+        self.view.append_log(f"Calibração aplicada: {ppm:.4f} px/mm")
+
+    # ============================================================ configurações
+    def open_settings(self):
+        if self.flow.state in INSPECTING:
+            self.view.show_message("Configurações", "Aguarde o fim da inspeção em andamento.", True)
+            return
+        password = str(self.config.section("system").get("password", ""))
+        if password:
+            typed = self.view.ask_password()
+            if typed is None:
+                return
+            if typed != password:
+                self.view.show_message("Configurações", "Senha incorreta.", True)
+                return
+        dlg = SettingsDialog(copy.deepcopy(self.config.data), CHARACTERISTICS, STAGES, self.view)
+        if dlg.exec():
+            self._apply_settings(dlg.get_config())
+
+    def _apply_settings(self, new_cfg: dict):
+        # A calibração é gerida pelo diálogo próprio; preserva o valor atual
+        new_cfg["calibration"] = self.config.section("calibration")
+        self.config.replace(new_cfg)
+        sysc = self.config.section("system")
+        self.history.configure(self.config.output_dir(), bool(sysc["save_images"]))
+        self.flow.restart_after_torno_reject = bool(sysc["restart_after_torno_reject"])
+        self.view.append_log("Configurações salvas. Reiniciando câmera e Modbus...")
+        self._timeout.stop()
+        self._stop_threads()
+        self._start_camera()
+        self._start_modbus()

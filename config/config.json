@@ -1,0 +1,135 @@
+{
+    "camera": {
+        "source": "0",
+        "backend": "auto",
+        "width": 1280,
+        "height": 720,
+        "auto_exposure": true,
+        "exposure": -6,
+        "brightness": 128,
+        "contrast": 32,
+        "gain": 0
+    },
+    "processing": {
+        "blur_kernel": 5,
+        "threshold_mode": "otsu",
+        "threshold_value": 120,
+        "polarity": "auto",
+        "min_part_area_px": 20000,
+        "min_hole_area_px": 40,
+        "min_hole_circularity": 0.65,
+        "frames_per_inspection": 7,
+        "caliper_min_gradient": 12.0,
+        "live_overlay": true,
+        "inspection_timeout_s": 10.0
+    },
+    "calibration": {
+        "pixels_per_mm": 0.0,
+        "reference_diameter_mm": 60.0,
+        "date": ""
+    },
+    "modbus": {
+        "mode": "simulacao",
+        "host": "0.0.0.0",
+        "port": 502,
+        "unit_id": 1,
+        "poll_ms": 100,
+        "timeout_s": 1.0,
+        "inputs": {
+            "inspecao_torno": 0,
+            "peca_removida": 1,
+            "inspecao_fresa": 2,
+            "reset_falha": 3
+        },
+        "outputs": {
+            "pronto": 10,
+            "ocupado": 11,
+            "aprovado": 12,
+            "reprovado": 13,
+            "concluida": 14,
+            "erro": 15,
+            "heartbeat": 16
+        },
+        "auto_clear_inputs": true,
+        "write_registers": true,
+        "registers_base": 0
+    },
+    "tolerances": {
+        "torno": {
+            "diametro_externo": {
+                "enabled": true,
+                "nominal": 60.0,
+                "tol_inf": -0.2,
+                "tol_sup": 0.2
+            },
+            "diametro_furo_central": {
+                "enabled": true,
+                "nominal": 12.0,
+                "tol_inf": -0.1,
+                "tol_sup": 0.15
+            },
+            "diametro_cubo": {
+                "enabled": true,
+                "nominal": 30.0,
+                "tol_inf": -0.2,
+                "tol_sup": 0.2
+            },
+            "concentricidade": {
+                "enabled": true,
+                "nominal": 0.0,
+                "tol_inf": 0.0,
+                "tol_sup": 0.3
+            }
+        },
+        "fresa": {
+            "diametro_externo": {
+                "enabled": true,
+                "nominal": 60.0,
+                "tol_inf": -0.2,
+                "tol_sup": 0.2
+            },
+            "diametro_furo_central": {
+                "enabled": true,
+                "nominal": 12.0,
+                "tol_inf": -0.1,
+                "tol_sup": 0.15
+            },
+            "hexagono_entre_faces": {
+                "enabled": true,
+                "nominal": 26.0,
+                "tol_inf": -0.2,
+                "tol_sup": 0.2
+            },
+            "quantidade_furos": {
+                "enabled": true,
+                "nominal": 6,
+                "tol_inf": 0,
+                "tol_sup": 0
+            },
+            "diametro_furos": {
+                "enabled": true,
+                "nominal": 5.0,
+                "tol_inf": -0.1,
+                "tol_sup": 0.15
+            },
+            "diametro_primitivo": {
+                "enabled": true,
+                "nominal": 46.0,
+                "tol_inf": -0.2,
+                "tol_sup": 0.2
+            },
+            "erro_passo_angular": {
+                "enabled": true,
+                "nominal": 0.0,
+                "tol_inf": 0.0,
+                "tol_sup": 1.0
+            }
+        }
+    },
+    "system": {
+        "password": "1234",
+        "save_images": true,
+        "output_dir": "resultados",
+        "restart_after_torno_reject": true
+    }
+}

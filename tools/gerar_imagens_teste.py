@@ -1,0 +1,87 @@
+"""
+Gera imagens sintéticas da flange (vista de topo) para testar o sistema
+SEM câmera. As dimensões são dadas em mm e convertidas com uma escala
+conhecida (px/mm), então dá para verificar se o sistema mede corretamente.
+
+Uso:
+    python tools/gerar_imagens_teste.py            # gera em imagens_teste/
+    python tools/gerar_imagens_teste.py --ppm 9.5  # outra escala
+
+Depois, em Configurações > Câmera, coloque como fonte o caminho de uma
+dessas imagens (ex.: imagens_teste/fresa_ok.png).
+Para calibrar use imagens_teste/referencia.png com Ø de referência = 60 mm
+(ou o valor de --ref).
+"""
+import argparse
+import os
+
+import cv2
+import numpy as np
+
+SS = 8  # super-amostragem para bordas com anti-aliasing realista
+
+
+def _draw_flange(ppm, outer_d, bore_d, hub_d=None, hex_af=None, hex_rot=0.0,
+                 holes_d=None, pcd=None, n_holes=6, hole_shift=None,
+                 bore_offset=(0.0, 0.0), size=(1280, 720), noise=3.0, seed=0):
+    W, H = size
+    big = np.full((H * SS, W * SS), 35, np.uint8)        # fundo escuro fosco
+    cx, cy = W * SS / 2 + 13.3, H * SS / 2 - 7.7          # centro fora da grade de pixels
+    k = ppm * SS
+
+    def circ(x, y, d, val):
+        cv2.circle(big, (int(round(x)), int(round(y))), int(round(d / 2 * k)), int(val), -1, cv2.LINE_8)
+
+    circ(cx, cy, outer_d, 165)                            # face da flange
+    if hex_af is not None:                                # cubo hexagonal (fresado)
+        rc = hex_af / 2 / np.cos(np.deg2rad(30)) * k
+        pts = [[cx + rc * np.cos(np.deg2rad(hex_rot + 60 * i)),
+                cy + rc * np.sin(np.deg2rad(hex_rot + 60 * i))] for i in range(6)]
+        cv2.fillPoly(big, [np.array(pts, np.int32)], 215)
+    elif hub_d is not None:                               # cubo cilíndrico (torneado)
+        circ(cx, cy, hub_d, 215)
+    if holes_d is not None and pcd is not None:
+        for i in range(n_holes):
+            ang = np.deg2rad(90 + 360.0 / n_holes * i + (hole_shift[i] if hole_shift else 0))
+            d = holes_d[i] if isinstance(holes_d, (list, tuple)) else holes_d
+            circ(cx + pcd / 2 * k * np.cos(ang), cy + pcd / 2 * k * np.sin(ang), d, 35)
+    circ(cx + bore_offset[0] * k, cy + bore_offset[1] * k, bore_d, 35)
+
+    img = cv2.resize(big, (W, H), interpolation=cv2.INTER_AREA)
+    img = cv2.GaussianBlur(img, (3, 3), 0.8)               # desfoque da lente
+    rng = np.random.default_rng(seed)
+    img = np.clip(img.astype(np.float32) + rng.normal(0, noise, img.shape), 0, 255).astype(np.uint8)
+    return cv2.cvtColor(img, cv2.COLOR_GRAY2BGR)
+
+
+def generate(out_dir="imagens_teste", ppm=10.0, ref=60.0):
+    os.makedirs(out_dir, exist_ok=True)
+    nominal = dict(outer_d=60.0, bore_d=12.0)
+    imgs = {
+        # Disco de referência para calibração (Ø conhecido)
+        "referencia": _draw_flange(ppm, ref, 12.0, hub_d=30.0),
+        # Após o torno
+        "torno_ok": _draw_flange(ppm, **nominal, hub_d=30.0),
+        "torno_nok_cubo": _draw_flange(ppm, **nominal, hub_d=31.0),
+        "torno_nok_excentrico": _draw_flange(ppm, **nominal, hub_d=30.0, bore_offset=(0.4, 0.2)),
+        # Após a fresadora
+        "fresa_ok": _draw_flange(ppm, **nominal, hex_af=26.0, hex_rot=0.0, holes_d=5.0, pcd=46.0),
+        "fresa_nok_furo": _draw_flange(ppm, **nominal, hex_af=26.0, holes_d=[5, 5, 5, 5.6, 5, 5], pcd=46.0),
+        "fresa_nok_faltando_furo": _draw_flange(ppm, **nominal, hex_af=26.0, holes_d=5.0, pcd=46.0, n_holes=5),
+        "fresa_nok_hexagono": _draw_flange(ppm, **nominal, hex_af=27.0, hex_rot=12.0, holes_d=5.0, pcd=46.0),
+        "fresa_nok_passo": _draw_flange(ppm, **nominal, hex_af=26.0, holes_d=5.0, pcd=46.0,
+                                        hole_shift=[0, 0, 2.5, 0, 0, 0]),
+    }
+    for name, img in imgs.items():
+        cv2.imwrite(os.path.join(out_dir, f"{name}.png"), img)
+    return {n: os.path.join(out_dir, f"{n}.png") for n in imgs}
+
+
+if __name__ == "__main__":
+    ap = argparse.ArgumentParser(description="Gera imagens sintéticas da flange")
+    ap.add_argument("--out", default="imagens_teste")
+    ap.add_argument("--ppm", type=float, default=10.0, help="escala px/mm (padrão 10)")
+    ap.add_argument("--ref", type=float, default=60.0, help="Ø do disco de referência (mm)")
+    a = ap.parse_args()
+    for n, p in generate(a.out, a.ppm, a.ref).items():
+        print(f"  {n:28s} -> {p}")

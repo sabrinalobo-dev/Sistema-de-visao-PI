@@ -1,0 +1,528 @@
+"""
+Model de visão computacional: análise geométrica da flange.
+
+Python puro + OpenCV/NumPy, sem nenhuma dependência de Qt. Isso permite
+testar o algoritmo isoladamente (ver ``tests/test_inspector.py``).
+
+Todas as medidas retornadas aqui estão em **PIXELS**. A conversão para mm e a
+comparação com as tolerâncias são feitas pelo ``MeasurementModel``.
+
+Estratégia
+----------
+1. **Silhueta** (limiarização Otsu ou fixa): separa a peça do fundo.
+   - O maior contorno externo é a borda da flange  -> Ø externo.
+   - Os contornos internos (buracos na silhueta) são:
+       * o furo central (o que está perto do centro)  -> Ø furo central
+       * os furos de fixação (no anel externo)         -> Ø, PCD, passo angular
+2. **Caliper radial** para o cubo / hexágono:
+   o cubo fica DENTRO da silhueta (mesma cor), então não aparece no binário.
+   A imagem é "desenrolada" em coordenadas polares (``cv2.warpPolar``):
+   cada linha corresponde a um ângulo (1°) e cada coluna a um raio. Em cada
+   linha procuramos o ponto de maior gradiente entre o furo central e os
+   furos de fixação -> pontos da borda do cubo com precisão sub-pixel.
+   - Ajuste de círculo  -> Ø do cubo (peça torneada)
+   - Ajuste de hexágono regular -> medida entre faces (peça fresada)
+"""
+from dataclasses import dataclass, field
+from typing import List, Optional, Tuple
+
+import cv2
+import numpy as np
+
+
+# ---------------------------------------------------------------------------
+# Estruturas de dados
+# ---------------------------------------------------------------------------
+@dataclass
+class Circle:
+    cx: float
+    cy: float
+    r: float
+
+    @property
+    def d(self) -> float:
+        return 2.0 * self.r
+
+
+@dataclass
+class FlangeFeatures:
+    """Resultado bruto (em pixels) da análise de UM quadro."""
+    found: bool = False
+    message: str = ""
+    outer: Optional[Circle] = None
+    bore: Optional[Circle] = None
+    holes: List[Circle] = field(default_factory=list)
+    pcd: Optional[Circle] = None
+    pitch_error_deg: Optional[float] = None
+    hub_points: Optional[np.ndarray] = None    # Nx2 (x, y) da borda do cubo
+    hub_circle: Optional[Circle] = None
+    hex_across_flats: Optional[float] = None
+    hex_rotation_deg: Optional[float] = None
+    hub_roundness: Optional[float] = None      # desvio padrão relativo do raio
+
+    @property
+    def concentricity_px(self) -> Optional[float]:
+        """Concentricidade (Ø da zona = 2 x excentricidade) furo x externo."""
+        if self.outer is None or self.bore is None:
+            return None
+        e = np.hypot(self.bore.cx - self.outer.cx, self.bore.cy - self.outer.cy)
+        return 2.0 * float(e)
+
+    def to_px_dict(self) -> dict:
+        """Dicionário padronizado (pixels) usado pelo MeasurementModel."""
+        holes_d = [h.d for h in self.holes]
+        return {
+            "diametro_externo": self.outer.d if self.outer else None,
+            "diametro_furo_central": self.bore.d if self.bore else None,
+            "diametro_cubo": self.hub_circle.d if self.hub_circle else None,
+            "concentricidade": self.concentricity_px,
+            "hexagono_entre_faces": self.hex_across_flats,
+            "quantidade_furos": len(self.holes) if self.found else None,
+            "furos_d": holes_d,
+            "diametro_primitivo": self.pcd.d if self.pcd else None,
+            "erro_passo_angular": self.pitch_error_deg,
+        }
+
+
+# ---------------------------------------------------------------------------
+# Funções geométricas auxiliares
+# ---------------------------------------------------------------------------
+def fit_circle(points: np.ndarray) -> Optional[Circle]:
+    """
+    Ajuste de círculo por mínimos quadrados (método algébrico de Kåsa).
+    Resolve  x² + y² + D x + E y + F = 0  para todos os pontos.
+    Com centenas de pontos de contorno, a precisão fica abaixo de 1 pixel.
+    """
+    pts = np.asarray(points, dtype=np.float64).reshape(-1, 2)
+    if len(pts) < 5:
+        return None
+    x, y = pts[:, 0], pts[:, 1]
+    a = np.column_stack([x, y, np.ones_like(x)])
+    b = -(x ** 2 + y ** 2)
+    try:
+        (d, e, f), *_ = np.linalg.lstsq(a, b, rcond=None)
+    except np.linalg.LinAlgError:
+        return None
+    cx, cy = -d / 2.0, -e / 2.0
+    r2 = cx ** 2 + cy ** 2 - f
+    if r2 <= 0:
+        return None
+    return Circle(float(cx), float(cy), float(np.sqrt(r2)))
+
+
+def fit_circle_robust(points: np.ndarray, iterations: int = 2, k: float = 2.5) -> Optional[Circle]:
+    """Ajuste de círculo com remoção de pontos espúrios (outliers)."""
+    pts = np.asarray(points, dtype=np.float64).reshape(-1, 2)
+    circ = fit_circle(pts)
+    for _ in range(iterations):
+        if circ is None:
+            return None
+        res = np.hypot(pts[:, 0] - circ.cx, pts[:, 1] - circ.cy) - circ.r
+        sigma = np.std(res)
+        if sigma < 1e-6:
+            break
+        keep = np.abs(res) < k * sigma
+        if keep.sum() < 10:
+            break
+        pts = pts[keep]
+        circ = fit_circle(pts)
+    return circ
+
+
+def refine_circle_edge(gray: np.ndarray, circ: Circle, half_window: float = 4.0,
+                       step: float = 0.25, min_gradient: float = 8.0) -> Optional[Circle]:
+    """
+    Refinamento SUB-PIXEL de um círculo detectado no binário.
+
+    O contorno do ``findContours`` fica sobre os pixels da silhueta e sua
+    posição depende do limiar escolhido (e do contraste local). Aqui, para
+    cada ângulo, amostramos a imagem em tons de cinza ao longo da normal à
+    borda (r ± half_window) e localizamos o PICO DO GRADIENTE com
+    interpolação parabólica: o pico fica no meio da transição claro/escuro,
+    independentemente do limiar. Depois o círculo é reajustado nesses pontos.
+    """
+    n_rays = int(np.clip(2 * np.pi * circ.r / 2.0, 36, 720))   # ~1 raio a cada 2 px
+    theta = np.linspace(0, 2 * np.pi, n_rays, endpoint=False)
+    offs = np.arange(-half_window, half_window + 1e-9, step)
+    rr = circ.r + offs[None, :]
+    if circ.r - half_window <= 1:
+        return None
+    map_x = (circ.cx + rr * np.cos(theta)[:, None]).astype(np.float32)
+    map_y = (circ.cy + rr * np.sin(theta)[:, None]).astype(np.float32)
+    prof = cv2.remap(gray.astype(np.float32), map_x, map_y, cv2.INTER_LINEAR,
+                     borderMode=cv2.BORDER_REPLICATE)
+    grad = np.abs(np.diff(prof, axis=1)) / step
+    i = np.argmax(grad, axis=1)
+    peak = grad[np.arange(n_rays), i]
+    ok = (peak >= min_gradient) & (i > 0) & (i < grad.shape[1] - 1)
+    if ok.sum() < max(12, n_rays // 3):
+        return None
+    rows, i = np.nonzero(ok)[0], i[ok]
+    y0, y1, y2 = grad[rows, i - 1], grad[rows, i], grad[rows, i + 1]
+    den = y0 - 2 * y1 + y2
+    sub = np.where(np.abs(den) > 1e-9, 0.5 * (y0 - y2) / den, 0.0)
+    r_edge = circ.r + offs[0] + (i + 0.5 + sub) * step
+    t = theta[rows]
+    pts = np.column_stack([circ.cx + r_edge * np.cos(t), circ.cy + r_edge * np.sin(t)])
+    return fit_circle_robust(pts)
+
+
+def fit_regular_hexagon(theta_deg: np.ndarray, r: np.ndarray) -> Tuple[float, float, float]:
+    """
+    Ajusta um hexágono regular centrado na origem ao perfil polar r(θ).
+
+    Para um hexágono de apótema ``a`` e rotação ``φ``:
+        r(θ) = a / cos(δ),   δ = ((θ - φ) mod 60°) - 30°
+    Logo  a = r·cos(δ)  deve ser constante. Procuramos o φ que minimiza a
+    dispersão de  r·cos(δ)  e tomamos a mediana como apótema.
+
+    Retorna (entre_faces = 2a, rotação φ em graus, resíduo relativo).
+    """
+    best = (np.inf, 0.0, 0.0)
+    for phi in np.arange(0.0, 60.0, 0.25):
+        delta = np.deg2rad(((theta_deg - phi) % 60.0) - 30.0)
+        a_est = r * np.cos(delta)
+        score = np.std(a_est)
+        if score < best[0]:
+            best = (score, phi, float(np.median(a_est)))
+    score, phi, apothem = best
+    return 2.0 * apothem, float(phi), float(score / max(apothem, 1e-6))
+
+
+# ---------------------------------------------------------------------------
+# Inspetor
+# ---------------------------------------------------------------------------
+class FlangeInspector:
+    """Executa a análise de um quadro e desenha a sobreposição gráfica."""
+
+    def __init__(self, params: dict):
+        self.params = dict(params)
+
+    def update_params(self, params: dict) -> None:
+        self.params = dict(params)
+
+    # ------------------------------------------------------------- análise
+    def _binarize(self, gray: np.ndarray) -> np.ndarray:
+        p = self.params
+        if p.get("threshold_mode", "otsu") == "fixo":
+            _, mask = cv2.threshold(gray, int(p.get("threshold_value", 120)), 255, cv2.THRESH_BINARY)
+        else:
+            _, mask = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+
+        polarity = p.get("polarity", "auto")
+        if polarity == "peca_escura":
+            mask = cv2.bitwise_not(mask)
+        elif polarity == "auto":
+            # A peça não toca a borda da imagem: se a moldura é majoritariamente
+            # branca, o fundo é claro e a peça é escura -> inverte.
+            border = np.concatenate([mask[0, :], mask[-1, :], mask[:, 0], mask[:, -1]])
+            if np.mean(border) > 127:
+                mask = cv2.bitwise_not(mask)
+
+        kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3))
+        mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, kernel)
+        return mask
+
+    def analyze(self, frame_bgr: np.ndarray) -> FlangeFeatures:
+        p = self.params
+        feats = FlangeFeatures()
+        if frame_bgr is None or frame_bgr.size == 0:
+            feats.message = "Quadro vazio"
+            return feats
+
+        gray = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2GRAY) if frame_bgr.ndim == 3 else frame_bgr
+        k = int(p.get("blur_kernel", 5))
+        k = k + 1 if k % 2 == 0 else k
+        blurred = cv2.GaussianBlur(gray, (k, k), 0) if k > 1 else gray
+
+        mask = self._binarize(blurred)
+        contours, hierarchy = cv2.findContours(mask, cv2.RETR_CCOMP, cv2.CHAIN_APPROX_NONE)
+        if not contours or hierarchy is None:
+            feats.message = "Nenhuma peça detectada"
+            return feats
+        hierarchy = hierarchy[0]
+
+        # ---- 1. Contorno externo (maior contorno sem pai)
+        outer_idx, outer_area = -1, 0.0
+        for i, c in enumerate(contours):
+            if hierarchy[i][3] != -1:
+                continue
+            area = cv2.contourArea(c)
+            if area > outer_area:
+                outer_idx, outer_area = i, area
+        if outer_idx < 0 or outer_area < float(p.get("min_part_area_px", 20000)):
+            feats.message = "Peça ausente ou muito pequena"
+            return feats
+
+        outer_cnt = contours[outer_idx]
+        # Toca a borda da imagem? A medida seria inválida.
+        x, y, w, h = cv2.boundingRect(outer_cnt)
+        H, W = gray.shape[:2]
+        if x <= 1 or y <= 1 or x + w >= W - 2 or y + h >= H - 2:
+            feats.message = "Peça fora do campo de visão (tocando a borda)"
+            return feats
+
+        outer = fit_circle_robust(outer_cnt.reshape(-1, 2))
+        if outer is None:
+            feats.message = "Falha no ajuste do contorno externo"
+            return feats
+        # Refinamento sub-pixel pelo gradiente (independe do limiar)
+        outer = refine_circle_edge(blurred, outer) or outer
+        feats.outer = outer
+
+        # ---- 2. Contornos internos: furo central e furos de fixação
+        min_hole_area = float(p.get("min_hole_area_px", 40))
+        min_circ = float(p.get("min_hole_circularity", 0.65))
+        candidates = []
+        child = hierarchy[outer_idx][2]
+        while child != -1:
+            c = contours[child]
+            area = cv2.contourArea(c)
+            perim = cv2.arcLength(c, True)
+            if area >= min_hole_area and perim > 0 and len(c) >= 5:
+                circularity = 4.0 * np.pi * area / (perim * perim)
+                circ = fit_circle_robust(c.reshape(-1, 2))
+                if circ is not None:
+                    circ = refine_circle_edge(blurred, circ) or circ
+                    dist = np.hypot(circ.cx - outer.cx, circ.cy - outer.cy)
+                    candidates.append((circ, dist, circularity, area))
+            child = hierarchy[child][0]  # próximo irmão
+
+        bore_cands = [c for c in candidates if c[1] < 0.25 * outer.r]
+        if bore_cands:
+            feats.bore = max(bore_cands, key=lambda c: c[3])[0]
+
+        feats.holes = [
+            c[0] for c in candidates
+            if 0.30 * outer.r < c[1] < 0.98 * outer.r and c[2] >= min_circ
+        ]
+
+        # ---- 3. PCD e passo angular dos furos
+        if len(feats.holes) >= 3:
+            centers = np.array([[h.cx, h.cy] for h in feats.holes])
+            feats.pcd = fit_circle(centers)
+            ref = feats.pcd if feats.pcd is not None else outer
+            ang = np.sort(np.degrees(np.arctan2(centers[:, 1] - ref.cy, centers[:, 0] - ref.cx)) % 360.0)
+            diffs = np.diff(np.concatenate([ang, [ang[0] + 360.0]]))
+            ideal = 360.0 / len(ang)
+            feats.pitch_error_deg = float(np.max(np.abs(diffs - ideal)))
+
+        # ---- 4. Caliper radial para o cubo / hexágono
+        self._measure_hub(blurred, feats)
+
+        feats.found = True
+        feats.message = "OK"
+        return feats
+
+    def _measure_hub(self, gray: np.ndarray, feats: FlangeFeatures) -> None:
+        outer = feats.outer
+        center = feats.bore if feats.bore is not None else outer
+        r_max_img = outer.r  # raio máximo amostrado no "desenrolamento"
+
+        # Faixa de busca: entre o furo central e os furos de fixação
+        r_lo = feats.bore.r * 1.20 if feats.bore is not None else 0.15 * outer.r
+        if feats.holes:
+            inner_hole_edge = min(
+                np.hypot(h.cx - center.cx, h.cy - center.cy) - h.r for h in feats.holes
+            )
+            r_hi = 0.95 * inner_hole_edge
+        else:
+            r_hi = 0.85 * outer.r
+        if r_hi <= r_lo + 3:
+            return
+
+        n_r = int(np.ceil(r_max_img))       # 1 coluna por pixel de raio
+        n_theta = 360                       # 1 linha por grau
+        polar = cv2.warpPolar(
+            gray.astype(np.float32), (n_r, n_theta), (center.cx, center.cy),
+            r_max_img, cv2.WARP_POLAR_LINEAR + cv2.INTER_LINEAR,
+        )
+        scale = r_max_img / n_r            # pixels de raio por coluna
+        c_lo, c_hi = int(r_lo / scale), int(r_hi / scale)
+        grad = np.abs(np.diff(polar, axis=1))      # gradiente radial
+        sub = grad[:, c_lo:c_hi]
+        if sub.shape[1] < 3:
+            return
+
+        idx = np.argmax(sub, axis=1)
+        peak = sub[np.arange(n_theta), idx]
+        valid = peak >= float(self.params.get("caliper_min_gradient", 12.0))
+        valid &= (idx > 0) & (idx < sub.shape[1] - 1)
+        if valid.sum() < 60:   # precisa de pelo menos 60° de borda visível
+            return
+
+        rows = np.arange(n_theta)[valid]
+        i = idx[valid]
+        # Interpolação parabólica para precisão sub-pixel
+        y0, y1, y2 = sub[rows, i - 1], sub[rows, i], sub[rows, i + 1]
+        denom = (y0 - 2 * y1 + y2)
+        offset = np.where(np.abs(denom) > 1e-6, 0.5 * (y0 - y2) / denom, 0.0)
+        # +0.5: o gradiente diff fica entre as colunas i e i+1
+        radius = (c_lo + i + offset + 0.5) * scale
+        theta = rows * (360.0 / n_theta)
+
+        # Remove outliers de raio (ex.: reflexos)
+        med = np.median(radius)
+        mad = np.median(np.abs(radius - med)) + 1e-6
+        keep = np.abs(radius - med) < 6 * mad + 2.0
+        radius, theta = radius[keep], theta[keep]
+        if len(radius) < 60:
+            return
+
+        t = np.deg2rad(theta)
+        xs = center.cx + radius * np.cos(t)
+        ys = center.cy + radius * np.sin(t)
+        feats.hub_points = np.column_stack([xs, ys])
+        feats.hub_circle = fit_circle_robust(feats.hub_points)
+        feats.hub_roundness = float(np.std(radius) / max(np.mean(radius), 1e-6))
+
+        across, phi, _ = fit_regular_hexagon(theta, radius)
+        feats.hex_across_flats = across
+        feats.hex_rotation_deg = phi
+
+    # --------------------------------------------------------- combinação
+    @staticmethod
+    def median_features(list_feats: List[FlangeFeatures]) -> FlangeFeatures:
+        """
+        Combina as análises de N quadros tomando a MEDIANA de cada medida.
+        Reduz o ruído do sensor da webcam e elimina quadros ruins.
+        """
+        good = [f for f in list_feats if f.found]
+        if not good:
+            return list_feats[-1] if list_feats else FlangeFeatures(message="Sem quadros")
+        if len(good) == 1:
+            return good[0]
+
+        def med_circle(circles):
+            circles = [c for c in circles if c is not None]
+            if not circles:
+                return None
+            arr = np.array([[c.cx, c.cy, c.r] for c in circles])
+            m = np.median(arr, axis=0)
+            return Circle(*map(float, m))
+
+        def med(vals):
+            vals = [v for v in vals if v is not None]
+            return float(np.median(vals)) if vals else None
+
+        # Base: o quadro mais recente que tem a quantidade de furos mais frequente
+        counts = [len(f.holes) for f in good]
+        mode_count = max(set(counts), key=counts.count)
+        base = [f for f in good if len(f.holes) == mode_count][-1]
+
+        out = FlangeFeatures(found=True, message="OK")
+        out.outer = med_circle([f.outer for f in good])
+        out.bore = med_circle([f.bore for f in good])
+        out.pcd = med_circle([f.pcd for f in good if len(f.holes) == mode_count])
+        out.pitch_error_deg = med([f.pitch_error_deg for f in good if len(f.holes) == mode_count])
+        out.hub_circle = med_circle([f.hub_circle for f in good])
+        out.hex_across_flats = med([f.hex_across_flats for f in good])
+        out.hex_rotation_deg = base.hex_rotation_deg
+        out.hub_roundness = med([f.hub_roundness for f in good])
+        out.hub_points = base.hub_points
+
+        # Furos: associa cada furo da base ao furo mais próximo nos outros quadros
+        holes = []
+        for h in base.holes:
+            matches = []
+            for f in good:
+                if not f.holes:
+                    continue
+                dists = [np.hypot(h.cx - o.cx, h.cy - o.cy) for o in f.holes]
+                j = int(np.argmin(dists))
+                if dists[j] < max(h.r, 3.0):
+                    matches.append(f.holes[j])
+            holes.append(med_circle(matches) or h)
+        out.holes = holes
+        return out
+
+    # ------------------------------------------------------------- desenho
+    @staticmethod
+    def draw_overlay(frame_bgr: np.ndarray, feats: FlangeFeatures, stage: str = "",
+                     ppm: float = 0.0, char_results: Optional[list] = None) -> np.ndarray:
+        """
+        Desenha a sobreposição gráfica sobre uma cópia do quadro.
+        ``char_results`` (opcional) é a lista de CharacteristicResult; quando
+        fornecida, as cores indicam OK (verde) / NOK (vermelho).
+        """
+        img = frame_bgr.copy()
+        if img.ndim == 2:
+            img = cv2.cvtColor(img, cv2.COLOR_GRAY2BGR)
+
+        GREEN, RED, YELLOW, CYAN, MAG = (0, 200, 0), (0, 0, 255), (0, 220, 255), (255, 200, 0), (255, 0, 255)
+        status = {}
+        if char_results:
+            status = {c.key: c.ok for c in char_results if c.enabled}
+
+        def col(key, default=CYAN):
+            if key in status:
+                return GREEN if status[key] else RED
+            return default
+
+        def fmt(px):
+            if ppm > 0:
+                return f"{px / ppm:.2f}mm"
+            return f"{px:.1f}px"
+
+        S = 16  # fator de sub-pixel para desenho suave (shift=4)
+
+        def circle(c: Circle, color, thick=2):
+            cv2.circle(img, (int(round(c.cx * S)), int(round(c.cy * S))), int(round(c.r * S)),
+                       color, thick, cv2.LINE_AA, shift=4)
+
+        if not feats.found:
+            cv2.putText(img, feats.message or "Peca nao detectada", (20, 40),
+                        cv2.FONT_HERSHEY_SIMPLEX, 1.0, RED, 2, cv2.LINE_AA)
+            return img
+
+        o = feats.outer
+        circle(o, col("diametro_externo"), 2)
+        cx, cy = int(o.cx), int(o.cy)
+        cv2.drawMarker(img, (cx, cy), YELLOW, cv2.MARKER_CROSS, 20, 1, cv2.LINE_AA)
+        cv2.putText(img, f"D ext {fmt(o.d)}", (int(o.cx - o.r), int(o.cy - o.r) - 10),
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.6, col("diametro_externo"), 2, cv2.LINE_AA)
+
+        if feats.bore is not None:
+            b = feats.bore
+            circle(b, col("diametro_furo_central"), 2)
+            cv2.putText(img, f"D furo {fmt(b.d)}", (int(b.cx + b.r) + 5, int(b.cy) + 5),
+                        cv2.FONT_HERSHEY_SIMPLEX, 0.5, col("diametro_furo_central"), 1, cv2.LINE_AA)
+
+        if feats.hub_points is not None:
+            for x, y in feats.hub_points[::3]:
+                cv2.circle(img, (int(x), int(y)), 1, MAG, -1)
+            ref = feats.bore or o
+            if stage == "fresa" and feats.hex_across_flats is not None:
+                a = feats.hex_across_flats / 2.0
+                rc = a / np.cos(np.deg2rad(30))
+                pts = []
+                for k in range(6):
+                    # vértices em δ = ±30°, ou seja, θ = φ + 60°·k
+                    ang = np.deg2rad(feats.hex_rotation_deg + 60 * k)
+                    pts.append([ref.cx + rc * np.cos(ang), ref.cy + rc * np.sin(ang)])
+                pts = (np.array(pts) * S).astype(np.int32)
+                cv2.polylines(img, [pts], True, col("hexagono_entre_faces"), 2, cv2.LINE_AA, shift=4)
+                cv2.putText(img, f"Hex {fmt(feats.hex_across_flats)}",
+                            (int(ref.cx - rc), int(ref.cy + rc) + 18),
+                            cv2.FONT_HERSHEY_SIMPLEX, 0.5, col("hexagono_entre_faces"), 1, cv2.LINE_AA)
+            elif feats.hub_circle is not None:
+                hcirc = feats.hub_circle
+                circle(hcirc, col("diametro_cubo"), 2)
+                cv2.putText(img, f"D cubo {fmt(hcirc.d)}",
+                            (int(hcirc.cx - hcirc.r), int(hcirc.cy + hcirc.r) + 18),
+                            cv2.FONT_HERSHEY_SIMPLEX, 0.5, col("diametro_cubo"), 1, cv2.LINE_AA)
+
+        if feats.pcd is not None:
+            circle(feats.pcd, col("diametro_primitivo", YELLOW), 1)
+        hole_tol = None
+        if char_results and ppm > 0:
+            hole_tol = next((c for c in char_results if c.key == "diametro_furos" and c.enabled), None)
+        for n, h in enumerate(feats.holes, start=1):
+            if hole_tol is not None:   # cor individual de cada furo
+                hcol = GREEN if hole_tol.lower <= h.d / ppm <= hole_tol.upper else RED
+            else:
+                hcol = col("diametro_furos")
+            circle(h, hcol, 2)
+            cv2.putText(img, str(n), (int(h.cx + h.r) + 3, int(h.cy - h.r)),
+                        cv2.FONT_HERSHEY_SIMPLEX, 0.5, YELLOW, 1, cv2.LINE_AA)
+        return img

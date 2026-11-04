@@ -1,0 +1,156 @@
+"""
+Testes unitários da camada MODEL (não precisam de câmera, CLP nem tela).
+
+    python -m unittest discover -s tests -v
+"""
+import os
+import sys
+import tempfile
+import unittest
+
+import cv2
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, ROOT)
+sys.path.insert(0, os.path.join(ROOT, "tools"))
+
+from gerar_imagens_teste import generate  # noqa: E402
+from models import (ConfigModel, FlangeInspector, FlowState, InspectionFlowModel,  # noqa: E402
+                    MeasurementModel)
+
+PPM = 10.0
+
+
+class TestInspector(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.mkdtemp()
+        cls.imgs = generate(cls.tmp, ppm=PPM)
+        cls.cfg = ConfigModel(os.path.join(cls.tmp, "cfg.json"))
+        cls.ins = FlangeInspector(cls.cfg.section("processing"))
+        cls.mm = MeasurementModel(PPM)
+
+    def run_case(self, name):
+        stage = name.split("_")[0]
+        feats = self.ins.analyze(cv2.imread(self.imgs[name]))
+        return self.mm.evaluate(feats, stage, self.cfg.section("tolerances")[stage])
+
+    def value(self, res, key):
+        return next(c.value for c in res.characteristics if c.key == key)
+
+    def test_torno_ok_accuracy(self):
+        r = self.run_case("torno_ok")
+        self.assertTrue(r.approved, r.message)
+        self.assertAlmostEqual(self.value(r, "diametro_externo"), 60.0, delta=0.05)
+        self.assertAlmostEqual(self.value(r, "diametro_furo_central"), 12.0, delta=0.05)
+        self.assertAlmostEqual(self.value(r, "diametro_cubo"), 30.0, delta=0.05)
+
+    def test_fresa_ok_accuracy(self):
+        r = self.run_case("fresa_ok")
+        self.assertTrue(r.approved, r.message)
+        self.assertAlmostEqual(self.value(r, "hexagono_entre_faces"), 26.0, delta=0.05)
+        self.assertAlmostEqual(self.value(r, "diametro_primitivo"), 46.0, delta=0.05)
+        self.assertEqual(self.value(r, "quantidade_furos"), 6)
+
+    def test_rejections(self):
+        expected = {
+            "torno_nok_cubo": "diametro_cubo",
+            "torno_nok_excentrico": "concentricidade",
+            "fresa_nok_furo": "diametro_furos",
+            "fresa_nok_faltando_furo": "quantidade_furos",
+            "fresa_nok_hexagono": "hexagono_entre_faces",
+            "fresa_nok_passo": "erro_passo_angular",
+        }
+        for name, key in expected.items():
+            with self.subTest(name=name):
+                r = self.run_case(name)
+                self.assertFalse(r.approved)
+                failed = [c.key for c in r.characteristics if c.enabled and not c.ok]
+                self.assertEqual(failed, [key])
+
+    def test_no_part(self):
+        import numpy as np
+        feats = self.ins.analyze(np.full((720, 1280, 3), 35, np.uint8))
+        self.assertFalse(feats.found)
+        r = self.mm.evaluate(feats, "torno", self.cfg.section("tolerances")["torno"])
+        self.assertFalse(r.approved)
+
+    def test_not_calibrated_rejects(self):
+        feats = self.ins.analyze(cv2.imread(self.imgs["torno_ok"]))
+        r = MeasurementModel(0.0).evaluate(feats, "torno", self.cfg.section("tolerances")["torno"])
+        self.assertFalse(r.approved)
+
+    def test_calibration(self):
+        feats = self.ins.analyze(cv2.imread(self.imgs["referencia"]))
+        ppm = self.mm.compute_ppm(feats.outer.d, 60.0)
+        self.assertAlmostEqual(ppm, PPM, delta=0.01)
+
+
+class TestFlow(unittest.TestCase):
+    def setUp(self):
+        self.f = InspectionFlowModel(restart_after_torno_reject=True)
+        self.requests = []
+        self.f.on_request_inspection.append(self.requests.append)
+
+    def pulse(self, name):
+        self.f.process_inputs({name: True})
+        self.f.process_inputs({name: False})
+
+    def test_full_cycle(self):
+        f = self.f
+        self.assertTrue(f.outputs()["pronto"])
+        self.pulse("inspecao_torno")
+        self.assertEqual(f.state, FlowState.INSPECIONANDO_TORNO)
+        self.assertEqual(self.requests, ["torno"])
+        self.assertTrue(f.outputs()["ocupado"])
+        f.inspection_finished(True)
+        o = f.outputs()
+        self.assertTrue(o["aprovado"] and o["concluida"] and not o["reprovado"])
+        self.pulse("peca_removida")
+        self.assertEqual(f.state, FlowState.AGUARDANDO_FRESA)
+        self.assertFalse(f.outputs()["aprovado"])
+        self.pulse("inspecao_fresa")
+        self.assertEqual(self.requests, ["torno", "fresa"])
+        f.inspection_finished(False)
+        self.assertTrue(f.outputs()["reprovado"])
+        self.pulse("peca_removida")
+        self.assertEqual(f.state, FlowState.AGUARDANDO_TORNO)
+        self.assertEqual(f.count, {"torno_ok": 1, "torno_nok": 0, "fresa_ok": 0, "fresa_nok": 1})
+
+    def test_out_of_sequence_ignored(self):
+        self.pulse("inspecao_fresa")
+        self.pulse("peca_removida")
+        self.assertEqual(self.f.state, FlowState.AGUARDANDO_TORNO)
+        self.assertEqual(self.requests, [])
+
+    def test_level_signal_triggers_once(self):
+        for _ in range(5):
+            self.f.process_inputs({"inspecao_torno": True})
+        self.assertEqual(self.requests, ["torno"])
+
+    def test_torno_reject_restart(self):
+        self.pulse("inspecao_torno")
+        self.f.inspection_finished(False)
+        self.pulse("peca_removida")
+        self.assertEqual(self.f.state, FlowState.AGUARDANDO_TORNO)
+
+    def test_torno_reject_continue(self):
+        self.f.restart_after_torno_reject = False
+        self.pulse("inspecao_torno")
+        self.f.inspection_finished(False)
+        self.pulse("peca_removida")
+        self.assertEqual(self.f.state, FlowState.AGUARDANDO_FRESA)
+
+    def test_fault_and_reset(self):
+        self.pulse("inspecao_torno")
+        self.f.fault("teste")
+        self.assertTrue(self.f.outputs()["erro"])
+        self.pulse("inspecao_torno")
+        self.assertEqual(self.f.state, FlowState.FALHA)
+        self.pulse("reset_falha")
+        self.assertEqual(self.f.state, FlowState.AGUARDANDO_TORNO)
+        self.assertFalse(self.f.outputs()["erro"])
+
+
+if __name__ == "__main__":
+    unittest.main()
