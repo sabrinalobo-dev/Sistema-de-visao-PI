@@ -10,8 +10,9 @@ import os
 from datetime import datetime
 from typing import Optional
 
-import cv2
 import numpy as np
+
+from models.image_io import imwrite
 
 from models.config_model import REGISTER_ORDER
 from models.measurement_model import InspectionResult
@@ -21,6 +22,7 @@ class HistoryModel:
     def __init__(self, output_dir: str, save_images: bool = True):
         self.output_dir = output_dir
         self.save_images = save_images
+        self.last_error = ""
 
     def configure(self, output_dir: str, save_images: bool) -> None:
         self.output_dir = output_dir
@@ -30,12 +32,19 @@ class HistoryModel:
         return os.path.join(self.output_dir, f"inspecoes_{ts:%Y%m%d}.csv")
 
     def save_image(self, image_bgr: np.ndarray, prefix: str = "captura",
-                   ts: Optional[datetime] = None) -> str:
+                   ts: Optional[datetime] = None, ext: str = ".jpg") -> str:
+        """
+        Grava a imagem e retorna o caminho. Levanta OSError se o arquivo não
+        puder ser criado (antes, a falha era silenciosa).
+        """
+        if image_bgr is None or getattr(image_bgr, "size", 0) == 0:
+            raise OSError("imagem vazia")
         ts = ts or datetime.now()
         folder = os.path.join(self.output_dir, "imagens", f"{ts:%Y%m%d}")
         os.makedirs(folder, exist_ok=True)
-        path = os.path.join(folder, f"{ts:%H%M%S_%f}"[:-3] + f"_{prefix}.jpg")
-        cv2.imwrite(path, image_bgr)
+        path = os.path.join(folder, f"{ts:%H%M%S_%f}"[:-3] + f"_{prefix}{ext}")
+        if not imwrite(path, image_bgr):
+            raise OSError(f"não foi possível gravar {path}")
         return path
 
     def record(self, result: InspectionResult, overlay_bgr: Optional[np.ndarray] = None,
@@ -44,9 +53,14 @@ class HistoryModel:
         os.makedirs(self.output_dir, exist_ok=True)
         ts = result.timestamp
         img_path = ""
+        self.last_error = ""
         if self.save_images and overlay_bgr is not None:
             status = "OK" if result.approved else "NOK"
-            img_path = self.save_image(overlay_bgr, f"{result.stage}_{status}", ts)
+            try:
+                img_path = self.save_image(overlay_bgr, f"{result.stage}_{status}", ts)
+            except OSError as exc:     # a imagem falhou, mas o CSV é gravado mesmo assim
+                self.last_error = str(exc)
+                img_path = "ERRO ao salvar imagem"
 
         values = {c.key: c.value for c in result.characteristics}
         header = ["data_hora", "origem", "etapa", "resultado", "mensagem", *REGISTER_ORDER, "imagem"]

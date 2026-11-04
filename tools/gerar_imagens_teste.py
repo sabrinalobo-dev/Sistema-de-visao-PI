@@ -15,9 +15,13 @@ Para calibrar use, com referência = 60 mm (ou o valor de --ref):
 """
 import argparse
 import os
+import sys
 
 import cv2
 import numpy as np
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from models.image_io import imwrite  # noqa: E402  (aceita caminhos com acentos)
 
 SS = 8  # super-amostragem para bordas com anti-aliasing realista
 
@@ -113,7 +117,8 @@ def generate(out_dir="imagens_teste", ppm=10.0, ref=60.0):
                                         hole_shift=[0, 0, 2.5, 0, 0, 0]),
     }
     for name, img in imgs.items():
-        cv2.imwrite(os.path.join(out_dir, f"{name}.png"), img)
+        if not imwrite(os.path.join(out_dir, f"{name}.png"), img):
+            raise OSError(f"não foi possível gravar {name}.png em {out_dir}")
     return {n: os.path.join(out_dir, f"{n}.png") for n in imgs}
 
 

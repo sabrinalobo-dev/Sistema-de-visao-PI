@@ -28,7 +28,7 @@ ANGLE_KEYS = {"erro_passo_angular"}
 
 class LiveStabilizer:
     def __init__(self, median_fn: Callable, window: int = 15, deadband_mm: float = 0.02,
-                 reset_jump_mm: float = 1.0, deadband_deg: float = 0.2):
+                 reset_jump_mm: float = 0.2, deadband_deg: float = 0.2):
         self.median_fn = median_fn          # FlangeInspector.median_features
         self.window = max(1, int(window))
         self.deadband_mm = float(deadband_mm)
@@ -37,6 +37,7 @@ class LiveStabilizer:
         self._buf = deque(maxlen=self.window)
         self._shown = None
         self._view = None
+        self._pending = None      # 1º quadro de um possível salto (troca de peça)
 
     def configure(self, window: int, deadband_mm: float) -> None:
         self.window = max(1, int(window))
@@ -46,6 +47,7 @@ class LiveStabilizer:
     def reset(self) -> None:
         self._buf.clear()
         self._shown = None
+        self._pending = None
 
     @staticmethod
     def _numeric(feats) -> dict:
@@ -118,10 +120,19 @@ class LiveStabilizer:
 
         ppm_eff = ppm if ppm > 0 else 10.0    # sem calibração: só para a lógica interna
 
-        # Peça trocada / movida: salto grande -> reinicia com o quadro atual
-        if self._buf and self._differs(self._numeric(feats), self._numeric(self._buf[-1]),
-                                       self.reset_jump_mm * ppm_eff):
-            self.reset()
+        # Peça trocada / movida: salto > reset_jump_mm confirmado em 2 quadros
+        # seguidos -> reinicia já com eles (um quadro ruim isolado é ignorado).
+        jump = self.reset_jump_mm * ppm_eff
+        cur = self._numeric(feats)
+        if self._buf and self._differs(cur, self._numeric(self._buf[-1]), jump):
+            if self._pending is not None and not self._differs(cur, self._numeric(self._pending), jump):
+                first = self._pending
+                self.reset()
+                self._buf.append(first)
+            else:
+                self._pending = feats         # aguarda confirmação no próximo quadro
+                return self._shown if self._shown is not None else feats
+        self._pending = None
 
         self._buf.append(feats)
         med = self.median_fn(list(self._buf))

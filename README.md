@@ -37,6 +37,7 @@ models/      (sem Qt — Python puro, testável isoladamente)
   inspection_flow_model.py   -> MÁQUINA DE ESTADOS do fluxo com o robô
   history_model.py           -> registro CSV + imagens
   stabilizer.py              -> estabiliza os números do vídeo ao vivo
+  image_io.py                -> lê/grava imagens (aceita caminhos com acentos)
 views/       (somente interface: emite sinais e exibe dados)
   main_view.py               -> IHM principal
   settings_dialog.py         -> diálogo de configurações (abas)
@@ -273,7 +274,7 @@ Todas as medidas da IHM, da imagem, do CSV e dos registers Modbus estão em **mm
 | Botão | Função |
 |---|---|
 | ▶ Inspeção manual | inspeciona a etapa selecionada **sem** enviar nada ao CLP (ajuste/setup) |
-| Salvar imagem | salva o quadro atual (útil para ajustar iluminação) |
+| Salvar imagem | salva o quadro atual em `resultados/imagens/AAAAMMDD/`: a imagem **original** (PNG, sem perda) e a imagem **com as medições** (JPG). Mostra uma confirmação com o caminho. |
 | Calibração | calcula px/mm de **cada etapa** com uma peça-padrão (escolha a etapa no diálogo) |
 | ⚙ Configurações | câmera, processamento, Modbus, tolerâncias, sistema (senha padrão: `1234`) |
 | Reset falha | sai do estado FALHA e volta a aguardar peça do torno |
@@ -296,4 +297,6 @@ Todas as medidas da IHM, da imagem, do CSV e dos registers Modbus estão em **mm
 | Cubo/hexágono sem medida | contraste insuficiente entre a face do cubo e a flange: ajuste a luz ou reduza "gradiente mínimo" |
 | Modbus "não foi possível abrir 0.0.0.0:502" | porta em uso ou sem permissão; libere no firewall do Windows |
 | Botão de simulação desabilitado | o sistema espera outro sinal: veja a barra de status / passo destacado no fluxo |
+| "Salvar imagem" não gravava | caminho com acentos (ex.: `Graduação`): o `cv2.imwrite` falha em silêncio no Windows. **Corrigido**: o sistema grava via `models/image_io.py` e confirma o caminho. |
+| Imagem de teste não abre como câmera | mesmo problema de acentos no `cv2.imread`, também **corrigido**. Vídeos (.mp4/.avi) em pasta com acento ainda podem falhar: prefira imagens ou copie o vídeo para uma pasta sem acento. |
 | Inspeções repetidas no modo servidor | o CLP escreve em nível: desative "zerar a coil de comando" |

@@ -15,6 +15,7 @@ sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.join(ROOT, "tools"))
 
 from gerar_imagens_teste import generate  # noqa: E402
+from models.image_io import imread  # noqa: E402
 from models import (STAGE_VIEW, ConfigModel, FlangeInspector, FlowState,  # noqa: E402
                     InspectionFlowModel, MeasurementModel)
 
@@ -32,7 +33,7 @@ class TestInspector(unittest.TestCase):
 
     def run_case(self, name):
         stage = name.split("_")[0]
-        feats = self.ins.analyze(cv2.imread(self.imgs[name]), STAGE_VIEW[stage])
+        feats = self.ins.analyze(imread(self.imgs[name]), STAGE_VIEW[stage])
         return self.mm.evaluate(feats, stage, self.cfg.section("tolerances")[stage])
 
     def value(self, res, key):
@@ -89,15 +90,15 @@ class TestInspector(unittest.TestCase):
                 self.assertFalse(r.approved)
 
     def test_not_calibrated_per_stage(self):
-        feats = self.ins.analyze(cv2.imread(self.imgs["torno_ok"]), "lateral")
+        feats = self.ins.analyze(imread(self.imgs["torno_ok"]), "lateral")
         mm = MeasurementModel({"fresa": PPM})          # só a fresa calibrada
         r = mm.evaluate(feats, "torno", self.cfg.section("tolerances")["torno"])
         self.assertFalse(r.approved)
         self.assertIn("NÃO calibrada", r.message)
 
     def test_calibration_both_views(self):
-        top = self.ins.analyze(cv2.imread(self.imgs["referencia_superior"]), "superior")
-        side = self.ins.analyze(cv2.imread(self.imgs["referencia_lateral"]), "lateral")
+        top = self.ins.analyze(imread(self.imgs["referencia_superior"]), "superior")
+        side = self.ins.analyze(imread(self.imgs["referencia_lateral"]), "lateral")
         self.assertAlmostEqual(self.mm.compute_ppm(top.outer.d, 60.0), PPM, delta=0.01)
         self.assertAlmostEqual(self.mm.compute_ppm(side.flange_w, 60.0), PPM, delta=0.01)
 
@@ -112,6 +113,24 @@ class TestInspector(unittest.TestCase):
         self.assertEqual(c.data["calibration"]["fresa"]["pixels_per_mm"], 9.5)
         self.assertEqual(c.data["calibration"]["torno"]["pixels_per_mm"], 0.0)
         self.assertIn("largura_flange", c.data["tolerances"]["torno"])
+
+
+class TestImageIO(unittest.TestCase):
+    """Caminhos com acentos (ex.: '01 - Graduação') — no Windows o cv2.imwrite falha."""
+
+    def test_accented_path(self):
+        import numpy as np
+        from models.image_io import imwrite
+        from models.history_model import HistoryModel
+        base = os.path.join(tempfile.mkdtemp(), "01 - Graduação", "09 - Fase 9", "resultados")
+        img = np.full((40, 60, 3), 128, np.uint8)
+        path = os.path.join(base, "teste_ação.png")
+        self.assertTrue(imwrite(path, img))
+        self.assertEqual(imread(path).shape, img.shape)
+        saved = HistoryModel(base).save_image(img, "captura")
+        self.assertTrue(os.path.isfile(saved))
+        with self.assertRaises(OSError):
+            HistoryModel(base).save_image(None, "vazia")
 
 
 class TestStabilizer(unittest.TestCase):
@@ -141,9 +160,14 @@ class TestStabilizer(unittest.TestCase):
             f = self.ins.analyze(self.noisy(i), "lateral")
             shown.append(round(st.update(f, PPM).hub_w / PPM, 2))
         self.assertEqual(len(set(shown[15:])), 1, f"valor mudou: {set(shown[15:])}")
-        # peça trocada (cubo 31 mm): a tela acompanha em 1 quadro
-        f = self.ins.analyze(self.noisy(99, hub_w=31.0), "lateral")
-        self.assertAlmostEqual(st.update(f, PPM).hub_w / PPM, 31.0, delta=0.05)
+        # um quadro ruim isolado NÃO muda a tela
+        bad = self.ins.analyze(self.noisy(98, hub_w=30.5), "lateral")
+        self.assertAlmostEqual(st.update(bad, PPM).hub_w / PPM, shown[-1], delta=0.011)
+        # peça trocada (cubo 30,4 mm): a tela acompanha no 2º quadro
+        for seed in (99, 100):
+            f = self.ins.analyze(self.noisy(seed, hub_w=30.4), "lateral")
+            out = st.update(f, PPM)
+        self.assertAlmostEqual(out.hub_w / PPM, 30.4, delta=0.05)
 
 
 class TestFlow(unittest.TestCase):

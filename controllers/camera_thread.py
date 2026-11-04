@@ -24,6 +24,7 @@ from PySide6.QtGui import QImage
 
 from models.config_model import STAGE_VIEW
 from models.flange_inspector import FlangeInspector
+from models.image_io import imread
 from models.stabilizer import LiveStabilizer
 
 IMAGE_EXT = (".png", ".jpg", ".jpeg", ".bmp", ".tif", ".tiff")
@@ -87,6 +88,11 @@ class CameraThread(QThread):
         with self._lock:
             return None if self._last_frame is None else self._last_frame.copy()
 
+    def last_overlay(self):
+        """Último quadro COM as medições desenhadas (o que está na tela)."""
+        with self._lock:
+            return None if self._last_overlay is None else self._last_overlay.copy()
+
     def stop(self) -> None:
         self._running = False
         self.wait(3000)
@@ -100,7 +106,7 @@ class CameraThread(QThread):
 
         if not src.isdigit():                       # arquivo para testes
             if src.lower().endswith(IMAGE_EXT):
-                img = cv2.imread(src)
+                img = imread(src)          # aceita caminho com acentos
                 if img is None:
                     return None, None, f"Imagem não encontrada: {src}"
                 return None, img, f"Imagem de teste: {os.path.basename(src)}"
@@ -201,7 +207,8 @@ class CameraThread(QThread):
                 feats = self.inspector.analyze(frame, STAGE_VIEW.get(st, "superior"))
                 feats = self.stabilizer.update(feats, ppm)
                 show = FlangeInspector.draw_overlay(frame, feats, st, ppm)
-                self._last_overlay = show
+                with self._lock:
+                    self._last_overlay = show
             elif self.live_overlay and self._last_overlay is not None:
                 show = self._last_overlay
             self.frame_ready.emit(bgr_to_qimage(show))

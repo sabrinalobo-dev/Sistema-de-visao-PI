@@ -19,6 +19,7 @@ Fluxo de dados
                      on_state_changed ──> ModbusController.set_outputs ──> CLP
 """
 import copy
+import os
 from datetime import datetime
 
 from PySide6.QtCore import QTimer
@@ -304,8 +305,10 @@ class MainController:
 
         try:
             self.history.record(result, overlay, origin="automatico" if origin == "auto" else "manual")
+            if self.history.last_error:
+                self.view.append_log(f"ERRO ao salvar imagem da inspeção: {self.history.last_error}")
         except OSError as exc:
-            self.view.append_log(f"Erro ao gravar histórico: {exc}")
+            self.view.append_log(f"ERRO ao gravar histórico (CSV): {exc}")
 
         self._show_result(result, overlay, manual=(origin != "auto"))
         if origin == "auto":
@@ -344,12 +347,28 @@ class MainController:
         self._request(f"manual:{stage}", n, STAGE_VIEW[stage])
 
     def save_snapshot(self):
-        if self.camera is None or self.camera.last_frame() is None:
-            self.view.show_status("Sem imagem para salvar (câmera não está enviando imagens).", "warn")
+        """Botão 'Salvar imagem': grava a imagem ORIGINAL (PNG, sem perda) e a
+        imagem COM AS MEDIÇÕES (como aparece na tela)."""
+        frame = self.camera.last_frame() if self.camera is not None else None
+        if frame is None:
+            self.view.show_message("Salvar imagem",
+                                   "Não há imagem para salvar: a câmera não está enviando imagens.",
+                                   True)
             return
-        path = self.history.save_image(self.camera.last_frame(), "captura")
-        self.view.append_log(f"Imagem salva: {path}")
-        self.view.show_status(f"Imagem salva em {path}", "ok")
+        overlay = self.camera.last_overlay()
+        try:
+            paths = [self.history.save_image(frame, "original", ext=".png")]
+            if overlay is not None:
+                paths.append(self.history.save_image(overlay, "medicoes"))
+        except OSError as exc:
+            self.view.append_log(f"ERRO ao salvar imagem: {exc}")
+            self.view.show_message("Salvar imagem", f"Não foi possível salvar a imagem:\n\n{exc}\n\n"
+                                   "Verifique a 'Pasta de resultados' em Configurações > Sistema.", True)
+            return
+        for p in paths:
+            self.view.append_log(f"Imagem salva: {p}")
+        self.view.show_status(f"Imagem salva na pasta: {os.path.dirname(paths[0])}", "ok")
+        self.view.show_message("Salvar imagem", "Imagem salva com sucesso:\n\n" + "\n".join(paths))
 
     # ============================================================ calibração
     def open_calibration(self):
