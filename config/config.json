@@ -75,6 +75,10 @@
         "write_registers": true,
         "registers_base": 0
     },
+    "approval": {
+        "use_percent": true,
+        "min_similarity_pct": 80.0
+    },
     "tolerances": {
         "torno": {
             "largura_flange": {

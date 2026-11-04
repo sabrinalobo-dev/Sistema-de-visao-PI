@@ -179,10 +179,11 @@ class MainView(QMainWindow):
         self.lbl_meas_title = QLabel("—")
         self.lbl_meas_title.setStyleSheet(f"color: {MUTED}; background: transparent;")
         gm.addWidget(self.lbl_meas_title)
-        self.table = QTableWidget(0, 6)
-        self.table.setHorizontalHeaderLabels(["Característica", "Nominal", "Mín", "Máx", "Medido", "Status"])
+        self.table = QTableWidget(0, 7)
+        self.table.setHorizontalHeaderLabels(["Característica", "Nominal", "Mín", "Máx", "Medido",
+                                              "Semelh.", "Status"])
         self.table.horizontalHeader().setSectionResizeMode(0, QHeaderView.Stretch)
-        for c in range(1, 6):
+        for c in range(1, 7):
             self.table.horizontalHeader().setSectionResizeMode(c, QHeaderView.ResizeToContents)
         self.table.verticalHeader().setVisible(False)
         self.table.verticalHeader().setDefaultSectionSize(24)
@@ -399,12 +400,13 @@ class MainView(QMainWindow):
                 f"{row['label']} [{unit}]",
                 fmt(row["nominal"]), fmt(row["lower"]), fmt(row["upper"]),
                 row["value_text"],
+                "—" if row.get("similarity") is None else f"{row['similarity']:.1f}%",
                 ("OK" if row["ok"] else "NOK") if row["enabled"] else "desab.",
             ]
             for c, text in enumerate(cells):
                 item = QTableWidgetItem(text)
                 item.setTextAlignment(Qt.AlignVCenter | (Qt.AlignLeft if c == 0 else Qt.AlignCenter))
-                if c == 5:
+                if c == 6:
                     item.setForeground(QColor("#ffffff"))
                     item.setBackground(QColor(OK if row["ok"] else NOK) if row["enabled"] else QColor("#38404b"))
                 elif not row["enabled"]:

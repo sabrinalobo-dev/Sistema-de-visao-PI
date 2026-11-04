@@ -246,7 +246,22 @@ class SettingsDialog(QDialog):
     def _tab_tolerances(self):
         w = QWidget()
         v = QVBoxLayout(w)
-        v.addWidget(_help("Limites = Nominal + Tol. inferior  até  Nominal + Tol. superior. "
+        ap = self.cfg.get("approval", {})
+        box = QGroupBox("Aprovação por semelhança com o valor nominal")
+        bl = QFormLayout(box)
+        self.chk_pct = QCheckBox("Usar semelhança mínima (tolerância percentual)")
+        self.chk_pct.setChecked(bool(ap.get("use_percent", True)))
+        self.spin_pct = _dspin(ap.get("min_similarity_pct", 80.0), 0.0, 100.0, 1.0, 1)
+        self.spin_pct.setSuffix(" %")
+        bl.addRow(self.chk_pct)
+        bl.addRow("Semelhança mínima:", self.spin_pct)
+        bl.addRow(_help("Semelhança = 100% − |medido − nominal| / nominal. Com 80%, a faixa aceita é "
+                        "nominal ±20% (ex.: Ø30 → 24,00 a 36,00 mm). Vale para medidas com nominal > 0; "
+                        "desalinhamento, concentricidade, erro de passo e quantidade de furos usam a "
+                        "tolerância da tabela abaixo. Para produção, prefira a tolerância em mm."))
+        v.addWidget(box)
+        v.addWidget(_help("Limites = Nominal + Tol. inferior  até  Nominal + Tol. superior "
+                          "(quando a semelhança percentual estiver desligada). "
                           "Desmarque 'Ativo' para não avaliar a característica."))
         inner = QTabWidget()
         for stage, title in self.stages.items():
@@ -380,6 +395,9 @@ class SettingsDialog(QDialog):
                 cfg["modbus"]["outputs"][key] = int(self._value(w))
             else:
                 cfg[section][key] = self._value(w)
+        cfg.setdefault("approval", {})
+        cfg["approval"]["use_percent"] = self.chk_pct.isChecked()
+        cfg["approval"]["min_similarity_pct"] = self.spin_pct.value()
         for stage, (t, keys) in self._tol_tables.items():
             for r, key in enumerate(keys):
                 chk = t.cellWidget(r, 0).findChild(QCheckBox)

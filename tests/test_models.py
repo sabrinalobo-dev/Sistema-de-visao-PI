@@ -143,6 +143,30 @@ class TestInspector(unittest.TestCase):
                 failed = [c.key for c in r.characteristics if c.enabled and not c.ok]
                 self.assertEqual(failed, key if isinstance(key, list) else [key])
 
+    def test_percent_similarity_approval(self):
+        """Modo 'semelhança mínima 80%': nominal ±20% nas medidas de nominal > 0."""
+        ap = {"use_percent": True, "min_similarity_pct": 80.0}
+        tol = self.cfg.section("tolerances")["torno"]
+        f = self.ins.analyze(imread(self.imgs["torno_nok_cubo"]), "lateral")     # cubo 31 (nominal 30)
+        self.assertFalse(self.mm.evaluate(f, "torno", tol).approved)            # em mm: reprova
+        r = self.mm.evaluate(f, "torno", tol, ap)                               # em %: aprova
+        self.assertTrue(r.approved, r.message)
+        cubo = next(c for c in r.characteristics if c.key == "largura_cubo")
+        self.assertAlmostEqual(cubo.similarity, 96.7, delta=0.2)
+        self.assertAlmostEqual(cubo.lower, 24.0, delta=1e-6)
+        self.assertAlmostEqual(cubo.upper, 36.0, delta=1e-6)
+        # nominal zero (desalinhamento) continua na tolerância em mm
+        f = self.ins.analyze(imread(self.imgs["torno_nok_desalinhado"]), "lateral")
+        r = self.mm.evaluate(f, "torno", tol, ap)
+        self.assertFalse(r.approved)
+        self.assertEqual([c.key for c in r.characteristics if c.enabled and not c.ok],
+                         ["desalinhamento_cubo"])
+        # medida 25% fora do nominal: reprova mesmo no modo percentual
+        import gerar_imagens_teste as g
+        f = self.ins.analyze(g._draw_side(PPM, hub_w=37.5, seed=8), "lateral")
+        r = self.mm.evaluate(f, "torno", tol, ap)
+        self.assertFalse(r.approved)
+
     def test_no_part(self):
         import numpy as np
         for view, stage in (("superior", "fresa"), ("lateral", "torno")):

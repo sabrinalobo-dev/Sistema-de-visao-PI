@@ -148,6 +148,16 @@ DEFAULT_CONFIG = {
         "write_registers": True,
         "registers_base": 0,      # holding registers com estado + medições (x100)
     },
+    # Critério de aprovação por SEMELHANÇA com o valor nominal:
+    # semelhança = 100% - |medido - nominal| / nominal * 100. Aprovado se
+    # semelhança >= min_similarity_pct (ex.: 80% -> faixa nominal ±20%).
+    # Vale para medidas com nominal > 0 (mm). Medidas de nominal zero
+    # (desalinhamento, concentricidade, erro de passo) e a quantidade de furos
+    # continuam usando a tolerância absoluta. use_percent=False -> só mm.
+    "approval": {
+        "use_percent": True,
+        "min_similarity_pct": 80.0,
+    },
     "tolerances": {
         "torno": {   # vista lateral
             "largura_flange":        _tol(True, 60.0, -0.20, 0.20),

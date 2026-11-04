@@ -31,6 +31,8 @@ class CharacteristicResult:
     upper: float
     value: Optional[float]
     ok: bool
+    similarity: Optional[float] = None     # % (só no modo percentual)
+    mode: str = "mm"                       # "mm" (tolerância absoluta) | "%" (semelhança)
 
     def value_text(self) -> str:
         if self.value is None:
@@ -99,11 +101,24 @@ class MeasurementModel:
                 out[key] = self.px_to_mm(val, stage)
         return out
 
-    def evaluate(self, feats, stage: str, tolerances: dict) -> InspectionResult:
+    @staticmethod
+    def similarity(value: Optional[float], nominal: float) -> Optional[float]:
+        """Semelhança (%) entre o medido e o nominal: 100% = idêntico."""
+        if value is None or nominal <= 0:
+            return None
+        return max(0.0, 100.0 * (1.0 - abs(value - nominal) / nominal))
+
+    def evaluate(self, feats, stage: str, tolerances: dict,
+                 approval: Optional[dict] = None) -> InspectionResult:
         """
         Gera o resultado completo de uma inspeção. ``tolerances`` é o
         dicionário da etapa, por exemplo ``config["tolerances"]["torno"]``.
+        ``approval`` (opcional) = ``config["approval"]``: com use_percent, as
+        medidas de nominal > 0 são aprovadas por SEMELHANÇA mínima (%).
         """
+        approval = approval or {}
+        use_pct = bool(approval.get("use_percent", False))
+        min_sim = float(approval.get("min_similarity_pct", 80.0))
         if not self.is_calibrated(stage):
             return InspectionResult(stage, False, feats.found,
                                     f"Etapa '{STAGES.get(stage, stage)}' NÃO calibrada", [],
@@ -119,23 +134,30 @@ class MeasurementModel:
             label, unit = CHARACTERISTICS.get(key, (key, ""))
             enabled = bool(tol.get("enabled", True))
             nominal = float(tol.get("nominal", 0.0))
-            lower = nominal + float(tol.get("tol_inf", 0.0))
-            upper = nominal + float(tol.get("tol_sup", 0.0))
+            pct = use_pct and nominal > 0 and unit == "mm"
+            if pct:
+                # faixa pela semelhança mínima: nominal x (1 ± (100 - min)/100)
+                band = (100.0 - min_sim) / 100.0
+                lower, upper = nominal * (1.0 - band), nominal * (1.0 + band)
+            else:
+                lower = nominal + float(tol.get("tol_inf", 0.0))
+                upper = nominal + float(tol.get("tol_sup", 0.0))
 
             if key == "diametro_furos":
                 # Cada furo precisa estar na tolerância; mostra o pior caso
                 holes = values.get("furos_mm", [])
                 if holes:
                     value = max(holes, key=lambda d: abs(d - nominal))
-                    ok = all(lower <= d <= upper for d in holes)
+                    ok = all(lower - 1e-9 <= d <= upper + 1e-9 for d in holes)
                 else:
                     value, ok = None, False
             else:
                 value = values.get(key)
                 ok = value is not None and (lower - 1e-9) <= value <= (upper + 1e-9)
 
-            results.append(CharacteristicResult(key, label, unit, enabled,
-                                                nominal, lower, upper, value, ok))
+            sim = self.similarity(value, nominal) if pct else None
+            results.append(CharacteristicResult(key, label, unit, enabled, nominal, lower, upper,
+                                                value, ok, sim, "%" if pct else "mm"))
 
         approved = all(c.ok for c in results if c.enabled)
         msg = "APROVADO" if approved else "REPROVADO: " + ", ".join(

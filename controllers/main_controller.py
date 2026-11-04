@@ -370,7 +370,7 @@ class MainController:
                 return
 
         tol = self.config.section("tolerances")[stage]
-        result = self.measurement.evaluate(feats, stage, tol)
+        result = self.measurement.evaluate(feats, stage, tol, self.config.section("approval"))
         overlay = FlangeInspector.draw_overlay(frame, feats, stage, self.measurement.pixels_per_mm(stage),
                                                result.characteristics)
         self._last_result = result
@@ -398,6 +398,7 @@ class MainController:
         rows = [{
             "label": c.label, "unit": c.unit, "nominal": c.nominal, "lower": c.lower,
             "upper": c.upper, "value_text": c.value_text(), "ok": c.ok, "enabled": c.enabled,
+            "similarity": c.similarity,
         } for c in result.characteristics]
         self.view.show_measurements(f"{prefix}{STAGES[result.stage]} — {result.message}", rows)
         self.view.display_inspection_image(bgr_to_qimage(overlay))

@@ -122,6 +122,18 @@ Testes (imagens sintéticas com ruído): erro ≤ 0,02 mm a 0°, 32°, 90°, 147
 
 Nas duas vistas, cada inspeção usa a **mediana de N quadros** (padrão 15).
 
+### Critério de aprovação: semelhança mínima (padrão 80%)
+
+Em **Configurações → Tolerâncias → "Aprovação por semelhança com o valor nominal"** (ligado por padrão):
+
+`semelhança = 100% − |medido − nominal| / nominal × 100%`
+
+A medida é aprovada se a semelhança for **≥ 80%**, ou seja, se ficar até 20% do valor nominal. Exemplo: Ø nominal 30 mm aceita de 24,00 a 36,00 mm. Uma medida de 31,01 mm tem 96,6% de semelhança. A tabela de medições mostra a coluna **"Semelh."**.
+
+- Valem só para medidas com **nominal > 0**. **Desalinhamento, concentricidade, erro de passo** (nominal zero) e **quantidade de furos** usam sempre a tolerância em mm/unidades da tabela.
+- Com a opção **desligada**, vale a tolerância em mm de cada cota (Nominal + Tol. inferior / superior).
+- ⚠️ ±20% é uma faixa **muito larga** para metrologia: serve para testes de bancada. Na inspeção valendo, use a tolerância do desenho.
+
 > ⚠️ Os valores **nominais e tolerâncias padrão são exemplos**:
 > - lateral: flange 60 × 8, cubo 30 × 10, altura total 18;
 > - topo: Ø60, furo Ø12, hexágono 26, furos Ø5, PCD 46.
