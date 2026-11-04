@@ -51,6 +51,30 @@ class TestInspector(unittest.TestCase):
                 self.assertAlmostEqual(self.value(r, "altura_total"), 18.0, delta=0.05)
                 self.assertLess(self.value(r, "desalinhamento_cubo"), 0.06)
 
+    def test_side_any_orientation_and_three_steps(self):
+        import gerar_imagens_teste as g
+        for ang in (0, 32, 90, 147, -60):
+            with self.subTest(angle=ang):
+                f = self.ins.analyze(g._draw_side(PPM, angle_deg=ang, seed=5), "lateral")
+                self.assertTrue(f.found, f.message)
+                self.assertAlmostEqual(f.flange_w / PPM, 60.0, delta=0.05)
+                self.assertAlmostEqual(f.hub_h / PPM, 10.0, delta=0.05)
+        # peça de 3 degraus deitada e girada (como a peça de teste do laboratório)
+        f = self.ins.analyze(self.imgs and imread(self.imgs["torno_3degraus_girada"]), "lateral")
+        self.assertTrue(f.found, f.message)
+        self.assertAlmostEqual(f.flange_w / PPM, 24.0, delta=0.05)
+        self.assertAlmostEqual(f.hub_w / PPM, 18.0, delta=0.05)
+        self.assertAlmostEqual(f.total_h / PPM, 52.0, delta=0.05)
+
+    def test_side_rejects_irregular_silhouette(self):
+        """Silhueta que não é feita de retângulos (sombra/reflexo): RECUSA."""
+        import numpy as np
+        img = np.full((720, 1280, 3), 225, np.uint8)
+        cv2.ellipse(img, (640, 360), (300, 90), 15, 0, 360, (25, 25, 25), -1)
+        cv2.ellipse(img, (640, 250), (120, 60), 15, 0, 360, (25, 25, 25), -1)
+        f = self.ins.analyze(img, "lateral")
+        self.assertFalse(f.found)
+
     def test_fresa_ok_accuracy(self):
         r = self.run_case("fresa_ok")
         self.assertTrue(r.approved, r.message)

@@ -23,6 +23,7 @@ QPushButton {{ background: #2a313b; border: 1px solid {BORDER}; border-radius: 5
 QPushButton:hover {{ background: #343d49; }}
 QPushButton:pressed {{ background: #222830; }}
 QPushButton:disabled {{ color: #5b6470; }}
+QPushButton:checked {{ background: #1f6e43; border-color: #2fa866; }}
 QPushButton#primary {{ background: {INFO}; border-color: {INFO}; }}
 QPushButton#danger  {{ background: #7a2a2a; border-color: #94403f; }}
 QPushButton#sim     {{ background: #3a2f12; border-color: #6b5520; }}

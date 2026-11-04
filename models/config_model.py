@@ -57,7 +57,10 @@ def _tol(enabled, nominal, tol_inf, tol_sup):
     return {"enabled": enabled, "nominal": nominal, "tol_inf": tol_inf, "tol_sup": tol_sup}
 
 
+CONFIG_VERSION = 3
+
 DEFAULT_CONFIG = {
+    "config_version": CONFIG_VERSION,
     "camera": {
         # Índice da câmera (0, 1, 2...) OU caminho de um arquivo de imagem/vídeo
         # (útil para testar sem a câmera).
@@ -82,7 +85,10 @@ DEFAULT_CONFIG = {
     },
     "processing": {
         "blur_kernel": 5,                 # Filtro Gaussiano (ímpar)
-        "threshold_mode": "otsu",         # otsu | fixo
+        # fundo: peça = tudo que difere da COR DO FUNDO (mais claro ou mais escuro)
+        # otsu / fixo: limiar no cinza (bom com luz de fundo/backlight)
+        "threshold_mode": "fundo",
+        "background_min_diff": 25,        # modo fundo: diferença mínima de cor p/ ser peça
         "threshold_value": 120,           # usado no modo "fixo"
         "polarity": "auto",               # auto | peca_clara | peca_escura
         "min_part_area_px": 20000,        # área mínima da silhueta da peça
@@ -93,6 +99,9 @@ DEFAULT_CONFIG = {
         "live_window": 15,                # mediana móvel dos últimos N quadros
         "live_deadband_mm": 0.02,         # o número só muda se variar mais que isso
         "caliper_min_gradient": 12.0,     # gradiente mínimo para aceitar a borda do cubo
+        # Vista lateral: recusa a medida se a largura de um degrau variar mais que
+        # isso (silhueta irregular = sombra/reflexo/peça confundida com o fundo)
+        "side_max_width_variation": 0.03,
         "live_overlay": True,             # desenha as medições no vídeo ao vivo
         "inspection_timeout_s": 10.0,
     },
@@ -175,6 +184,12 @@ def _migrate(loaded: dict) -> dict:
                       "reference_mm": float(cal.get("reference_diameter_mm", 60.0)),
                       "date": cal.get("date", "")},
         }
+    if int(loaded.get("config_version", 1)) < 3:
+        # v3: segmentação por diferença do fundo passa a ser o padrão
+        proc = loaded.setdefault("processing", {})
+        if proc.get("threshold_mode", "otsu") == "otsu":
+            proc["threshold_mode"] = "fundo"
+        loaded["config_version"] = CONFIG_VERSION
     tol = loaded.get("tolerances", {})
     if "torno" in tol and "largura_flange" not in tol["torno"]:
         # Etapa torno antiga (vista superior) -> passa a ser vista lateral

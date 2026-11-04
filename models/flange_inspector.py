@@ -229,6 +229,76 @@ class FlangeInspector:
         mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, kernel)
         return mask
 
+    def _segment(self, frame_bgr: np.ndarray, gray: np.ndarray):
+        """
+        Separa a peça do fundo. Retorna (máscara peça=255, imagem de contraste).
+
+        * "fundo" (padrão): mede a COR DO FUNDO na moldura da imagem e marca
+          como peça tudo o que for DIFERENTE dela — mais claro OU mais escuro.
+          Essencial para metal iluminado pela frente: um cilindro fica com a
+          metade de cima clara e a de baixo escura, e um limiar claro/escuro
+          pegaria só metade da peça.
+        * "otsu" / "fixo": limiar no tom de cinza (ideal com luz de fundo).
+
+        A imagem de contraste (|cor - cor do fundo|, ou o cinza) é usada no
+        refinamento sub-pixel das bordas externas.
+        """
+        p = self.params
+        if p.get("threshold_mode", "fundo") == "fundo" and frame_bgr.ndim == 3:
+            k = int(p.get("blur_kernel", 5))
+            k = k + 1 if k % 2 == 0 else k
+            col = cv2.GaussianBlur(frame_bgr, (k, k), 0) if k > 1 else frame_bgr
+            col = col.astype(np.float32)
+            b = 8   # moldura de 8 px = amostra do fundo
+            ring = np.concatenate([col[:b].reshape(-1, 3), col[-b:].reshape(-1, 3),
+                                   col[:, :b].reshape(-1, 3), col[:, -b:].reshape(-1, 3)])
+            bg = np.median(ring, axis=0)
+            dist = np.sqrt(((col - bg) ** 2).sum(axis=2))
+            # Limiar pelo RUÍDO DO PRÓPRIO FUNDO (moldura): é peça tudo o que foge
+            # dele. (Otsu falharia: metal iluminado tem vários tons — partes
+            # muito claras e partes quase da cor do fundo.)
+            ring_d = np.concatenate([dist[:b].ravel(), dist[-b:].ravel(),
+                                     dist[:, :b].ravel(), dist[:, -b:].ravel()])
+            med = float(np.median(ring_d))
+            mad = float(np.median(np.abs(ring_d - med))) * 1.4826
+            t = max(float(p.get("background_min_diff", 25)), med + 6.0 * mad)
+            mask = (dist > t).astype(np.uint8) * 255
+            # normaliza SEM saturar as bordas (saturar deslocaria o pico do gradiente)
+            scale = 255.0 / max(float(np.percentile(dist, 99.5)), 1.0)
+            contrast = (dist * scale).astype(np.float32)
+            k3 = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3))
+            k5 = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5))
+            mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, k3)
+            mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, k5)   # une reflexos/sombras
+            return mask, contrast
+        return self._binarize(gray), gray
+
+    @staticmethod
+    def pick_part(contours, shape, min_area, candidates=None):
+        """
+        Escolhe o MAIOR contorno que NÃO toca a borda da imagem (sujeira ou
+        regiões claras no canto da cena são ignoradas).
+        Retorna (índice, mensagem); índice = -1 se nenhum servir.
+        """
+        H, W = shape[:2]
+        best, best_area, touching = -1, 0.0, False
+        idxs = candidates if candidates is not None else range(len(contours))
+        for i in idxs:
+            area = cv2.contourArea(contours[i])
+            if area < min_area:
+                continue
+            x, y, w, h = cv2.boundingRect(contours[i])
+            if x <= 1 or y <= 1 or x + w >= W - 2 or y + h >= H - 2:
+                touching = True
+                continue
+            if area > best_area:
+                best, best_area = i, area
+        if best >= 0:
+            return best, "OK"
+        if touching:
+            return -1, "Peça fora do campo de visão (tocando a borda)"
+        return -1, "Peça ausente ou muito pequena"
+
     def _prepare(self, frame_bgr: np.ndarray) -> np.ndarray:
         gray = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2GRAY) if frame_bgr.ndim == 3 else frame_bgr
         k = int(self.params.get("blur_kernel", 5))
@@ -243,47 +313,37 @@ class FlangeInspector:
         if frame_bgr is None or frame_bgr.size == 0:
             return (SideFeatures if view == "lateral" else FlangeFeatures)(message="Quadro vazio")
         blurred = self._prepare(frame_bgr)
+        mask, contrast = self._segment(frame_bgr, blurred)
         if view == "lateral":
-            return self.side.analyze(blurred)
-        return self._analyze_top(blurred)
+            return self.side.analyze(mask, contrast)
+        return self._analyze_top(blurred, mask, contrast)
 
-    def _analyze_top(self, blurred: np.ndarray) -> FlangeFeatures:
+    def _analyze_top(self, blurred: np.ndarray, mask: np.ndarray,
+                     contrast: np.ndarray) -> FlangeFeatures:
         p = self.params
         feats = FlangeFeatures()
         gray = blurred
-        mask = self._binarize(blurred)
         contours, hierarchy = cv2.findContours(mask, cv2.RETR_CCOMP, cv2.CHAIN_APPROX_NONE)
         if not contours or hierarchy is None:
             feats.message = "Nenhuma peça detectada"
             return feats
         hierarchy = hierarchy[0]
 
-        # ---- 1. Contorno externo (maior contorno sem pai)
-        outer_idx, outer_area = -1, 0.0
-        for i, c in enumerate(contours):
-            if hierarchy[i][3] != -1:
-                continue
-            area = cv2.contourArea(c)
-            if area > outer_area:
-                outer_idx, outer_area = i, area
-        if outer_idx < 0 or outer_area < float(p.get("min_part_area_px", 20000)):
-            feats.message = "Peça ausente ou muito pequena"
+        # ---- 1. Contorno externo: maior contorno sem pai que NÃO toca a borda
+        top_level = [i for i in range(len(contours)) if hierarchy[i][3] == -1]
+        outer_idx, msg = self.pick_part(contours, gray.shape,
+                                        float(p.get("min_part_area_px", 20000)), top_level)
+        if outer_idx < 0:
+            feats.message = msg
             return feats
-
         outer_cnt = contours[outer_idx]
-        # Toca a borda da imagem? A medida seria inválida.
-        x, y, w, h = cv2.boundingRect(outer_cnt)
-        H, W = gray.shape[:2]
-        if x <= 1 or y <= 1 or x + w >= W - 2 or y + h >= H - 2:
-            feats.message = "Peça fora do campo de visão (tocando a borda)"
-            return feats
 
         outer = fit_circle_robust(outer_cnt.reshape(-1, 2))
         if outer is None:
             feats.message = "Falha no ajuste do contorno externo"
             return feats
         # Refinamento sub-pixel pelo gradiente (independe do limiar)
-        outer = refine_circle_edge(blurred, outer) or outer
+        outer = refine_circle_edge(contrast, outer) or outer
         feats.outer = outer
 
         # ---- 2. Contornos internos: furo central e furos de fixação
@@ -299,7 +359,7 @@ class FlangeInspector:
                 circularity = 4.0 * np.pi * area / (perim * perim)
                 circ = fit_circle_robust(c.reshape(-1, 2))
                 if circ is not None:
-                    circ = refine_circle_edge(blurred, circ) or circ
+                    circ = refine_circle_edge(contrast, circ) or circ
                     dist = np.hypot(circ.cx - outer.cx, circ.cy - outer.cy)
                     candidates.append((circ, dist, circularity, area))
             child = hierarchy[child][0]  # próximo irmão

@@ -58,6 +58,7 @@ class CameraThread(QThread):
                                          int(proc_cfg.get("live_window", 15)),
                                          float(proc_cfg.get("live_deadband_mm", 0.02)))
         self._open_driver_dialog = False
+        self.show_mask = False        # "Ver máscara": pinta de verde o que é peça
         self.ppm = {}                 # escala por etapa {"torno": px/mm, ...}
         self.live_stage = "torno"
         self._running = True
@@ -78,6 +79,22 @@ class CameraThread(QThread):
         if stage != self.live_stage:
             self.stabilizer.reset()
         self.live_stage = stage
+
+    def set_show_mask(self, on: bool) -> None:
+        self.show_mask = bool(on)
+
+    def _mask_preview(self, frame):
+        """Pinta de verde o que o sistema considera PEÇA (ajuste de luz/fundo)."""
+        blurred = self.inspector._prepare(frame)
+        mask, _ = self.inspector._segment(frame, blurred)
+        tinted = frame.copy()
+        sel = mask > 0
+        tinted[sel] = (0.45 * frame[sel] + 0.55 * np.array([0, 255, 0])).astype(np.uint8)
+        cnts, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        cv2.drawContours(tinted, cnts, -1, (0, 255, 255), 1, cv2.LINE_AA)
+        cv2.putText(tinted, "MASCARA: verde = o que o sistema enxerga como peca", (12, frame.shape[0] - 40),
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 255, 255), 2, cv2.LINE_AA)
+        return tinted
 
     def open_driver_settings(self) -> None:
         """Abre a janela de ajustes do DRIVER da câmera (DirectShow/Windows):
@@ -200,16 +217,17 @@ class CameraThread(QThread):
 
             # --- vídeo ao vivo
             frame_count += 1
-            show = frame
+            base = self._mask_preview(frame) if self.show_mask else frame
+            show = base
             if self.live_overlay and current_req is None and frame_count % 2 == 0:
                 st = self.live_stage
                 ppm = self.ppm.get(st, 0.0)
                 feats = self.inspector.analyze(frame, STAGE_VIEW.get(st, "superior"))
                 feats = self.stabilizer.update(feats, ppm)
-                show = FlangeInspector.draw_overlay(frame, feats, st, ppm)
+                show = FlangeInspector.draw_overlay(base, feats, st, ppm)
                 with self._lock:
                     self._last_overlay = show
-            elif self.live_overlay and self._last_overlay is not None:
+            elif self.live_overlay and self._last_overlay is not None and not self.show_mask:
                 show = self._last_overlay
             self.frame_ready.emit(bgr_to_qimage(show))
 

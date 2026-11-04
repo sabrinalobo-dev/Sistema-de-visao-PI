@@ -87,10 +87,13 @@ tests/
 | Desalinhamento do cubo | distância horizontal entre o centro do cubo e o centro da flange |
 
 **Algoritmo** (`models/side_inspector.py`):
-1. **Silhueta**: filtro Gaussiano, depois limiar de Otsu. A polaridade é automática.
-2. **Endireitamento**: a inclinação é estimada pelas 4 bordas verticais (2 da flange e 2 do cubo). Se a peça estiver torta, a imagem é girada antes de medir. Nos testes, uma peça inclinada 2° foi medida com erro de 0,01 mm.
-3. **Separação dos 2 retângulos**: em cada linha da imagem mede-se a largura da silhueta. As linhas com largura ≥ 90% da maior pertencem à flange; as mais estreitas, ao cubo. Funciona com a flange **embaixo ou em cima**.
-4. **Refinamento sub-pixel**: pico do gradiente com interpolação parabólica, em cada linha para as larguras e em cada coluna para as alturas. Depois, a mediana.
+1. **Silhueta por diferença do fundo**: a cor do fundo é medida na moldura da imagem, e é peça tudo o que foge do ruído do fundo, **mais claro ou mais escuro**. Isso é necessário para metal iluminado pela frente, em que o cilindro tem partes muito claras e partes escuras. É escolhido o maior objeto que **não toca a borda**.
+2. **Orientação automática**: a peça pode estar **em pé, deitada ou girada em qualquer ângulo**. O retângulo mínimo da silhueta dá o eixo aproximado. As duas orientações possíveis são testadas, e vale aquela em que a parte estreita fica de um lado só da parte larga. Depois vem o ajuste fino do ângulo, degrau por degrau.
+3. **Separação dos retângulos**: as linhas com largura ≥ 90% da maior pertencem à flange. O cubo é **o degrau vizinho, de largura constante**. Se a peça tiver mais degraus, os outros entram só na **altura total** (comprimento total da peça).
+4. **Refinamento sub-pixel**: pico do gradiente com interpolação parabólica. As larguras vêm da mediana por linha. As alturas são medidas entre **retas ajustadas a cada borda**, no eixo da peça, o que as torna imunes a resíduos de inclinação.
+5. **Verificação de qualidade**: se a largura de um degrau variar mais que 3%, ou se aparecer "cubo" dos dois lados, a medida é **RECUSADA**, com a mensagem "Silhueta irregular — verifique iluminação/fundo". Sombra, reflexo ou peça confundida com o fundo **nunca geram um número errado com confiança**.
+
+Testes (imagens sintéticas com ruído): erro ≤ 0,02 mm a 0°, 32°, 90°, 147° e −60°, com 2 ou 3 degraus.
 
 ### Etapa 2: após a fresadora (VISTA SUPERIOR)
 
@@ -193,7 +196,7 @@ No modo **servidor**, a opção *"zerar a coil de comando após ler"* (padrão l
 4. Em **Calibração**, calibre as **duas etapas** com referência 60 mm: a etapa torno com `referencia_lateral.png` e a etapa fresa com `referencia_superior.png`. Ou digite `10` px/mm em cada uma.
 5. Use os botões **Simulação do CLP**, seguindo o botão amarelo: *Peça do torno → Peça removida → Peça da fresa → Peça removida*.
 6. Teste reprovações trocando as imagens:
-   - **lateral**: `torno_nok_cubo`, `torno_nok_espessura`, `torno_nok_altura_cubo`, `torno_nok_desalinhado`. Para casos que devem aprovar: `torno_ok_inclinada`, `torno_ok_invertida`.
+   - **lateral**: `torno_nok_cubo`, `torno_nok_espessura`, `torno_nok_altura_cubo`, `torno_nok_desalinhado`. Para casos que devem aprovar: `torno_ok_inclinada`, `torno_ok_invertida`. Há também `torno_3degraus_girada`, uma peça de 3 degraus deitada e girada, como a peça de teste do laboratório.
    - **superior**: `fresa_nok_furo`, `fresa_nok_hexagono`, `fresa_nok_passo`, `fresa_nok_faltando_furo`, `fresa_nok_excentrico`.
 
 **Nível 2: Modbus TCP real com o simulador de CLP**
@@ -235,8 +238,16 @@ O OpenCV identifica as câmeras só por número (0, 1, 2...). A webcam do notebo
 
 ## 7.2 Montagem da câmera e iluminação (importante para a precisão)
 
-**Vista lateral (torno)**:
-- Use **luz de fundo (backlight)**: um painel de LED difuso atrás da peça. Ele gera uma silhueta escura perfeita, a montagem mais precisa para medir larguras e alturas.
+**Vista lateral (torno)**: a iluminação é o fator mais importante. Use o botão **"Ver máscara"** na tela principal. Ele pinta de verde o que o sistema enxerga como peça, e o verde deve cobrir **a peça inteira e só a peça**.
+
+> ⚠️ **Lição da peça de teste (iluminação de frente + fundo de papelão)**: a metade de baixo do cilindro ficou **da mesma cor do fundo**, e a **sombra** embaixo da peça ficou escura. A borda inferior real "some" na imagem, e o sistema recusa a medida. Não é um problema de software: **a borda não está na imagem**.
+
+Montagens que funcionam, da melhor para a mais simples:
+1. **Luz de fundo (backlight)**: um painel de LED difuso (ou tablet/celular com tela branca + folha de papel vegetal) **atrás da peça**. A silhueta sai escura e perfeita, sem sombra. É a montagem mais precisa.
+2. **Fundo preto fosco** (EVA ou feltro preto) + luz difusa de frente/de cima. A peça metálica contrasta com o preto, e a sombra some no preto.
+3. **Fundo branco fosco** + luz difusa sem sombra (duas luzes, uma de cada lado).
+
+Também:
 - A câmera deve ficar **na altura do meio da peça**, olhando reto (eixo óptico horizontal). Câmera acima ou abaixo faz aparecer a face de cima ou de baixo e cria perspectiva.
 - A peça deve apoiar sobre a **face livre da flange** (ou ser segurada pelo robô) sempre na mesma distância da câmera.
 
@@ -250,6 +261,8 @@ O OpenCV identifica as câmeras só por número (0, 1, 2...). A webcam do notebo
 - **Calibração (por etapa):** use uma peça-padrão medida com micrômetro, posicionada exatamente onde ficam as peças. Na **lateral**, a referência é a **largura** do retângulo maior (Ø externo da peça-padrão vista de lado). No **topo**, é o **Ø externo**. Refaça a calibração da etapa sempre que a câmera dela for movida.
 
 ---
+
+**Escala**: a peça deve ocupar boa parte da imagem. Com a peça ocupando ~300 px (≈4,5 px/mm), cada pixel vale ~0,2 mm. Aproxime a câmera (e reajuste o foco da C270) para chegar a 10 px/mm ou mais.
 
 ## 7.3 Unidades: tudo em mm
 
@@ -273,6 +286,7 @@ Todas as medidas da IHM, da imagem, do CSV e dos registers Modbus estão em **mm
 
 | Botão | Função |
 |---|---|
+| Ver máscara | pinta de verde o que o sistema enxerga como peça, para ajustar luz e fundo |
 | ▶ Inspeção manual | inspeciona a etapa selecionada **sem** enviar nada ao CLP (ajuste/setup) |
 | Salvar imagem | salva o quadro atual em `resultados/imagens/AAAAMMDD/`: a imagem **original** (PNG, sem perda) e a imagem **com as medições** (JPG). Mostra uma confirmação com o caminho. |
 | Calibração | calcula px/mm de **cada etapa** com uma peça-padrão (escolha a etapa no diálogo) |
@@ -292,6 +306,7 @@ Todas as medidas da IHM, da imagem, do CSV e dos registers Modbus estão em **mm
 | "Câmera N não encontrada" | `python tools/diagnostico_camera.py`; testar backend `dshow`/`msmf` |
 | "Peça fora do campo de visão" | peça encostando na borda da imagem: afaste a câmera |
 | Furos não detectados | aumente o contraste/iluminação; reduza "área mínima de furo" |
+| "Silhueta irregular — verifique iluminação/fundo" | ligue **Ver máscara**: o verde deve cobrir a peça inteira e só ela. Corrija luz/fundo (ver 7.2) |
 | "Não foi possível separar os 2 retângulos" | vista lateral: cubo e flange com larguras muito parecidas (<10%) ou silhueta incompleta; verifique a luz de fundo |
 | Medidas laterais instáveis | câmera fora da altura do meio da peça (perspectiva) ou peça em distância variável |
 | Cubo/hexágono sem medida | contraste insuficiente entre a face do cubo e a flange: ajuste a luz ou reduza "gradiente mínimo" |

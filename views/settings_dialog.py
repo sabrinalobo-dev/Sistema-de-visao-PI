@@ -164,7 +164,14 @@ class SettingsDialog(QDialog):
         f.addRow("", _help("O número exibido só muda quando a medida varia mais que a zona morta. "
                            "Isso evita que os valores fiquem 'dançando' na tela."))
         self._add(f, "processing", "blur_kernel", "Filtro Gaussiano (ímpar):", _spin(p["blur_kernel"], 1, 15, 2))
-        self._add(f, "processing", "threshold_mode", "Limiarização:", _combo(["otsu", "fixo"], p["threshold_mode"]))
+        self._add(f, "processing", "threshold_mode", "Segmentação:",
+                  _combo(["fundo", "otsu", "fixo"], p["threshold_mode"]))
+        f.addRow("", _help("fundo (recomendado): peça = tudo que difere da cor do fundo, mais claro OU "
+                           "mais escuro — funciona com metal iluminado pela frente. otsu/fixo: limiar "
+                           "claro/escuro, ideal com luz de fundo (backlight). Use 'Ver máscara' na tela "
+                           "principal para conferir o que o sistema enxerga como peça."))
+        self._add(f, "processing", "background_min_diff", "Modo fundo — diferença mínima de cor:",
+                  _spin(p.get("background_min_diff", 25), 5, 200))
         self._add(f, "processing", "threshold_value", "Limiar fixo (0-255):", _spin(p["threshold_value"], 0, 255))
         self._add(f, "processing", "polarity", "Polaridade:",
                   _combo(["auto", "peca_clara", "peca_escura"], p["polarity"]))
@@ -176,6 +183,9 @@ class SettingsDialog(QDialog):
                   _dspin(p["min_hole_circularity"], 0.1, 1.0, 0.05, 2))
         self._add(f, "processing", "caliper_min_gradient", "Gradiente mínimo borda do cubo:",
                   _dspin(p["caliper_min_gradient"], 1, 255, 1, 1))
+        self._add(f, "processing", "side_max_width_variation",
+                  "Vista lateral — variação máx. de largura:",
+                  _dspin(p.get("side_max_width_variation", 0.03), 0.005, 0.5, 0.005, 3))
         self._add(f, "processing", "inspection_timeout_s", "Timeout da inspeção (s):",
                   _dspin(p["inspection_timeout_s"], 1, 120, 1, 1))
         lo = QCheckBox("Desenhar medições no vídeo ao vivo")

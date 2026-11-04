@@ -60,7 +60,8 @@ def _draw_flange(ppm, outer_d, bore_d, hub_d=None, hex_af=None, hex_rot=0.0,
 
 
 def _draw_side(ppm, flange_w=60.0, flange_h=8.0, hub_w=30.0, hub_h=10.0, hub_offset=0.0,
-               angle_deg=0.0, hub_on_top=True, size=(1280, 720), noise=3.0, seed=1):
+               angle_deg=0.0, hub_on_top=True, size=(1280, 720), noise=3.0, seed=1,
+               extra_step=None):
     """
     Vista LATERAL com luz de fundo (backlight): fundo claro, silhueta escura
     formada por 2 retângulos (flange + cubo).
@@ -79,6 +80,9 @@ def _draw_side(ppm, flange_w=60.0, flange_h=8.0, hub_w=30.0, hub_h=10.0, hub_off
         (cx - flange_w / 2 * k, cx + flange_w / 2 * k, y_base, y_sh),
         (cx + hub_offset * k - hub_w / 2 * k, cx + hub_offset * k + hub_w / 2 * k, y_sh, y_top),
     ]
+    if extra_step is not None:        # 3º degrau (largura, altura) após o cubo
+        ew, eh = extra_step
+        rects.append((cx - ew / 2 * k, cx + ew / 2 * k, y_top, y_top - sign * eh * k))
     rot = cv2.getRotationMatrix2D((cx, cy), angle_deg, 1.0)
     for x0, x1, ya, yb in rects:
         pts = np.array([[x0, ya], [x1, ya], [x1, yb], [x0, yb]], np.float64)
@@ -106,6 +110,9 @@ def generate(out_dir="imagens_teste", ppm=10.0, ref=60.0):
         "torno_nok_espessura": _draw_side(ppm, flange_h=8.6),
         "torno_nok_altura_cubo": _draw_side(ppm, hub_h=10.5),
         "torno_nok_desalinhado": _draw_side(ppm, hub_offset=0.6),
+        # peça de 3 degraus deitada e girada (como a peça de teste do laboratório)
+        "torno_3degraus_girada": _draw_side(ppm, flange_w=24.0, flange_h=30.0, hub_w=18.0,
+                                            hub_h=10.0, extra_step=(12.0, 12.0), angle_deg=-58.0),
         # Após a fresadora — VISTA SUPERIOR
         "fresa_ok": _draw_flange(ppm, **nominal, hex_af=26.0, hex_rot=0.0, holes_d=5.0, pcd=46.0),
         "fresa_nok_excentrico": _draw_flange(ppm, **nominal, hex_af=26.0, holes_d=5.0, pcd=46.0,

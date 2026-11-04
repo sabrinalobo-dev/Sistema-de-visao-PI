@@ -68,6 +68,7 @@ class MainView(QMainWindow):
     save_image_clicked = Signal()
     simulate_signal = Signal(str)               # nome da entrada a pulsar
     live_stage_changed = Signal(str)
+    mask_view_toggled = Signal(bool)
 
     def __init__(self, stages: dict, input_labels: dict, output_labels: dict,
                  flow_steps: list):
@@ -127,6 +128,10 @@ class MainView(QMainWindow):
         self.btn_manual.setToolTip("Executa uma inspeção sem enviar resultado ao CLP")
         self.btn_manual.clicked.connect(
             lambda: self.manual_inspection_clicked.emit(self.cmb_stage.currentData()))
+        self.btn_mask = QPushButton("Ver máscara")
+        self.btn_mask.setCheckable(True)
+        self.btn_mask.setToolTip("Pinta de verde o que o sistema enxerga como peça (ajuste de luz e fundo)")
+        self.btn_mask.toggled.connect(self.mask_view_toggled.emit)
         self.btn_save = QPushButton("Salvar imagem")
         self.btn_save.clicked.connect(self.save_image_clicked.emit)
         self.btn_calib = QPushButton("Calibração")
@@ -136,7 +141,8 @@ class MainView(QMainWindow):
         self.btn_reset = QPushButton("Reset falha")
         self.btn_reset.setObjectName("danger")
         self.btn_reset.clicked.connect(self.reset_clicked.emit)
-        for b in (self.btn_manual, self.btn_save, self.btn_calib, self.btn_settings, self.btn_reset):
+        for b in (self.btn_manual, self.btn_mask, self.btn_save, self.btn_calib, self.btn_settings,
+                  self.btn_reset):
             h.addWidget(b)
         return h
 

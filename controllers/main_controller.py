@@ -79,6 +79,7 @@ class MainController:
         v.save_image_clicked.connect(self.save_snapshot)
         v.simulate_signal.connect(self._on_simulate)
         v.live_stage_changed.connect(self._ensure_camera)
+        v.mask_view_toggled.connect(self._on_mask_view)
 
         # ---- Model (flow) -> Controller
         self.flow.on_state_changed.append(self._on_flow_state)
@@ -136,6 +137,12 @@ class MainController:
             self._busy_tags.clear()
         self._start_camera(stage)
 
+    def _on_mask_view(self, on: bool):
+        self._show_mask = on
+        if self.camera is not None:
+            self.camera.set_show_mask(on)
+        self.view.show_live_tab()
+
     def _start_camera(self, stage: str = None):
         stage = stage or self.flow.current_stage or "torno"
         cam_cfg, msg, name_ok = resolve_camera_config(self._camera_cfg_for(stage))
@@ -146,6 +153,7 @@ class MainController:
         self.camera = CameraThread(cam_cfg, self.config.section("processing"))
         self.camera.set_ppm(self.measurement.ppm)
         self.camera.set_live_stage(stage)
+        self.camera.set_show_mask(getattr(self, "_show_mask", False))
         self.camera.frame_ready.connect(self.view.display_frame)
         self.camera.analysis_ready.connect(self._on_analysis_ready)
         self.camera.status_changed.connect(self._on_camera_status)
