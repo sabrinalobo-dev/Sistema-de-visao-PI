@@ -249,6 +249,13 @@ O OpenCV identifica as câmeras só por número (0, 1, 2...). A webcam do notebo
 
 ---
 
+## 7.3 Unidades: tudo em mm
+
+Todas as medidas da IHM, da imagem, do CSV e dos registers Modbus estão em **mm**. O erro de passo angular é a única exceção, em graus.
+- **Sem calibração** não há como converter para mm. As cotas aparecem como `--- mm` e uma faixa vermelha "ETAPA NÃO CALIBRADA" aparece na imagem.
+- Ao abrir o programa, um aviso lista as etapas que faltam calibrar.
+- No diálogo de **Calibração**, a referência já vem preenchida com a **medida nominal** da peça: largura da flange na etapa torno, Ø externo na etapa fresa. Com uma peça-padrão conferida no paquímetro/micrômetro, basta clicar em *Medir referência* e depois em *Aplicar nesta etapa*.
+
 ## 8. Resultados e rastreabilidade
 
 - `resultados/inspecoes_AAAAMMDD.csv` registra data/hora, origem (automático/manual), etapa, resultado e todas as medições. É separado por `;`, para abrir direto no Excel.

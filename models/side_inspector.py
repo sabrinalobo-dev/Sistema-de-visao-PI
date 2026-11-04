@@ -102,6 +102,21 @@ def _rotate(img: np.ndarray, center, angle_deg: float, interp=cv2.INTER_LINEAR) 
                           borderMode=cv2.BORDER_REPLICATE)
 
 
+def draw_not_calibrated(img: np.ndarray) -> np.ndarray:
+    """Faixa de aviso no topo da imagem quando a etapa não está calibrada."""
+    h, w = img.shape[:2]
+    band = max(36, h // 14)
+    overlay = img.copy()
+    cv2.rectangle(overlay, (0, 0), (w, band), (0, 0, 180), -1)
+    img = cv2.addWeighted(overlay, 0.85, img, 0.15, 0)
+    msg = "ETAPA NAO CALIBRADA - clique em 'Calibracao' para medir em mm"
+    scale = max(0.5, min(1.0, w / 1400))
+    (tw, th), _ = cv2.getTextSize(msg, cv2.FONT_HERSHEY_SIMPLEX, scale, 2)
+    cv2.putText(img, msg, ((w - tw) // 2, (band + th) // 2), cv2.FONT_HERSHEY_SIMPLEX,
+                scale, (255, 255, 255), 2, cv2.LINE_AA)
+    return img
+
+
 # ---------------------------------------------------------------------------
 # Inspetor lateral
 # ---------------------------------------------------------------------------
@@ -318,7 +333,8 @@ class SideInspector:
             return (GREEN if status[key] else RED) if key in status else CYAN
 
         def fmt(px):
-            return f"{px / ppm:.2f}mm" if ppm > 0 else f"{px:.1f}px"
+            # Sem calibração não existe medida em mm: nunca mostra pixels
+            return f"{px / ppm:.2f} mm" if ppm > 0 else "--- mm"
 
         S = 16
 

@@ -37,6 +37,9 @@ from views.settings_dialog import SettingsDialog
 
 INSPECTING = (FlowState.INSPECIONANDO_TORNO, FlowState.INSPECIONANDO_FRESA)
 
+# Característica usada como referência de calibração em cada vista
+REF_CHARACTERISTIC = {"lateral": "largura_flange", "superior": "diametro_externo"}
+
 
 class MainController:
     def __init__(self, config: ConfigModel, measurement: MeasurementModel,
@@ -89,9 +92,17 @@ class MainController:
         self._start_modbus()
         self._on_flow_state(self.flow.state)
         self.view.append_log("Sistema iniciado.")
-        for st, text in STAGES.items():
-            if not self.measurement.is_calibrated(st):
-                self.view.append_log(f"ATENÇÃO: etapa '{text}' não calibrada — use o botão 'Calibração'.")
+        missing = [text for st, text in STAGES.items() if not self.measurement.is_calibrated(st)]
+        for text in missing:
+            self.view.append_log(f"ATENÇÃO: etapa '{text}' não calibrada — use o botão 'Calibração'.")
+        if missing:
+            # aviso único, depois que a janela aparecer
+            QTimer.singleShot(600, lambda: self.view.show_message(
+                "Calibração necessária",
+                "Para as medidas aparecerem em mm, calibre a(s) etapa(s):\n\n  • "
+                + "\n  • ".join(missing)
+                + "\n\nClique em 'Calibração', posicione uma peça-padrão, confira a medida "
+                  "sugerida e clique em 'Medir referência' e depois em 'Aplicar nesta etapa'."))
 
     # ============================================================ threads
     # ---- câmera por etapa -------------------------------------------------
@@ -343,9 +354,25 @@ class MainController:
     # ============================================================ calibração
     def open_calibration(self):
         cal = self.config.section("calibration")
-        refs = {st: cal[st].get("reference_mm", 60.0) for st in STAGES}
+        tol = self.config.section("tolerances")
+        refs, hints = {}, {}
+        for st in STAGES:
+            # Referência sugerida: a medida usada na última calibração; se a
+            # etapa nunca foi calibrada, a MEDIDA NOMINAL da peça (tolerâncias).
+            key = REF_CHARACTERISTIC[STAGE_VIEW[st]]
+            nominal = float(tol.get(st, {}).get(key, {}).get("nominal", 0.0))
+            if self.measurement.is_calibrated(st) or nominal <= 0:
+                refs[st] = cal[st].get("reference_mm", 60.0)
+                hints[st] = "valor usado na última calibração"
+            else:
+                refs[st] = nominal
+                hints[st] = (f"valor NOMINAL de '{CHARACTERISTICS[key][0]}' — confira a peça-padrão "
+                             f"com paquímetro/micrômetro e corrija se necessário")
         initial = self.flow.current_stage or "torno"
-        dlg = CalibrationDialog(self.measurement.ppm, refs, STAGES, STAGE_VIEW, initial, self.view)
+        if self.measurement.is_calibrated(initial):
+            initial = next((st for st in STAGES if not self.measurement.is_calibrated(st)), initial)
+        dlg = CalibrationDialog(self.measurement.ppm, refs, STAGES, STAGE_VIEW, initial, self.view,
+                                hints=hints)
         dlg.stage_changed.connect(self._ensure_camera)          # mostra a câmera/vista da etapa
         dlg.measure_requested.connect(self._start_calibration_measure)
         dlg.apply_requested.connect(self._apply_calibration)

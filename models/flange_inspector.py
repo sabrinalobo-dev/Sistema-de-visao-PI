@@ -29,7 +29,7 @@ from typing import List, Optional, Tuple
 import cv2
 import numpy as np
 
-from models.side_inspector import SideFeatures, SideInspector
+from models.side_inspector import SideFeatures, SideInspector, draw_not_calibrated
 
 
 # ---------------------------------------------------------------------------
@@ -488,15 +488,29 @@ class FlangeInspector:
 
     # ------------------------------------------------------------- desenho
     @staticmethod
-    def draw_overlay(frame_bgr: np.ndarray, feats: FlangeFeatures, stage: str = "",
+    def draw_overlay(frame_bgr: np.ndarray, feats, stage: str = "",
                      ppm: float = 0.0, char_results: Optional[list] = None) -> np.ndarray:
+        """
+        Desenha as medições sobre uma cópia do quadro (vista lateral ou
+        superior). As cotas são SEMPRE em mm; sem calibração aparecem como
+        "--- mm" e uma faixa de aviso é desenhada no topo.
+        """
+        if getattr(feats, "view", "") == "lateral":
+            img = SideInspector.draw(frame_bgr, feats, ppm, char_results)
+        else:
+            img = FlangeInspector._draw_top(frame_bgr, feats, stage, ppm, char_results)
+        if ppm <= 0:
+            img = draw_not_calibrated(img)
+        return img
+
+    @staticmethod
+    def _draw_top(frame_bgr: np.ndarray, feats: FlangeFeatures, stage: str = "",
+                  ppm: float = 0.0, char_results: Optional[list] = None) -> np.ndarray:
         """
         Desenha a sobreposição gráfica sobre uma cópia do quadro.
         ``char_results`` (opcional) é a lista de CharacteristicResult; quando
         fornecida, as cores indicam OK (verde) / NOK (vermelho).
         """
-        if getattr(feats, "view", "") == "lateral":
-            return SideInspector.draw(frame_bgr, feats, ppm, char_results)
         img = frame_bgr.copy()
         if img.ndim == 2:
             img = cv2.cvtColor(img, cv2.COLOR_GRAY2BGR)
@@ -512,9 +526,8 @@ class FlangeInspector:
             return default
 
         def fmt(px):
-            if ppm > 0:
-                return f"{px / ppm:.2f}mm"
-            return f"{px:.1f}px"
+            # Sem calibração não existe medida em mm: nunca mostra pixels
+            return f"{px / ppm:.2f} mm" if ppm > 0 else "--- mm"
 
         S = 16  # fator de sub-pixel para desenho suave (shift=4)
 

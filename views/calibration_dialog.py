@@ -37,13 +37,15 @@ class CalibrationDialog(QDialog):
     stage_changed = Signal(str)                # para o Controller trocar câmera/vista
 
     def __init__(self, ppm_by_stage: dict, ref_by_stage: dict, stages: dict,
-                 stage_views: dict, initial_stage: str = "torno", parent=None):
+                 stage_views: dict, initial_stage: str = "torno", parent=None,
+                 hints: dict = None):
         super().__init__(parent)
         self.setWindowTitle("Calibração da escala (px/mm)")
         self.setMinimumWidth(520)
         self.setStyleSheet(APP_STYLE)
         self.ppm, self.refs = dict(ppm_by_stage), dict(ref_by_stage)
         self.stage_views = stage_views
+        self.hints = hints or {}
 
         self.cmb_stage = QComboBox()
         for key, text in stages.items():
@@ -59,6 +61,9 @@ class CalibrationDialog(QDialog):
         self.spin_ref.setRange(1.0, 1000.0)
         self.spin_ref.setDecimals(3)
         self.spin_ref.setSuffix(" mm")
+        self.lbl_hint = QLabel()
+        self.lbl_hint.setWordWrap(True)
+        self.lbl_hint.setStyleSheet(f"color: {MUTED}; background: transparent; font-size: 11px;")
 
         self.lbl_current = QLabel()
         self.lbl_measured = QLabel("—")
@@ -73,6 +78,7 @@ class CalibrationDialog(QDialog):
         form.addRow("Etapa:", self.cmb_stage)
         form.addRow("Escala atual:", self.lbl_current)
         form.addRow(self.lbl_ref, self.spin_ref)
+        form.addRow("", self.lbl_hint)
         form.addRow("Medido:", self.lbl_measured)
         form.addRow("Nova escala:", self.lbl_new)
         form.addRow("Ou digitar manualmente:", self.spin_manual)
@@ -109,6 +115,7 @@ class CalibrationDialog(QDialog):
         self.lbl_ref.setText(label)
         self.info.setText(info + "\n\nInforme a medida real e clique em 'Medir referência'.")
         self.spin_ref.setValue(float(self.refs.get(st, 60.0)))
+        self.lbl_hint.setText(self.hints.get(st, ""))
         p = self.ppm.get(st, 0.0)
         self.lbl_current.setText(f"{p:.4f} px/mm" if p > 0 else "não calibrada")
         self.spin_manual.setValue(p)
