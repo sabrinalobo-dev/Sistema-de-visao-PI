@@ -61,6 +61,8 @@ def build(mode):
     cfg.data["calibration"]["fresa"]["pixels_per_mm"] = 10.0
     cfg.data["modbus"].update(mode=mode, host="127.0.0.1", port=PORT, poll_ms=50)
     cfg.data["processing"]["frames_per_inspection"] = 3
+    # o roteiro testa a reprovação de um furo 12% maior: usa tolerância em mm
+    cfg.data["approval"]["use_percent"] = False
     cfg.data["system"]["output_dir"] = os.path.join(tmp, f"res_{mode}")
     cfg.save()
     m = MeasurementModel({"torno": 10.0, "fresa": 10.0})
@@ -110,6 +112,12 @@ check("ciclo completo -> aguardando torno", wait(lambda: flow.state == FlowState
 check("voltou para a câmera do torno (lateral)", wait(lambda: "torno_ok" in view.chip_camera.text(), 5))
 csvs = [f for f in os.listdir(cfg.output_dir()) if f.endswith(".csv")]
 check("CSV de histórico gravado", len(csvs) == 1)
+# mesmo furo (5,6 mm, nominal 5,0 = 88% de semelhança) no modo 80%: aprovado
+from models.image_io import imread as _imread  # noqa: E402
+_f = ctl.camera.inspector.analyze(_imread(imgs["fresa_nok_furo"]), "superior")
+_r = ctl.measurement.evaluate(_f, "fresa", cfg.section("tolerances")["fresa"],
+                              {"use_percent": True, "min_similarity_pct": 80.0})
+check("modo 80%: furo 12% maior é aprovado (faixa ±20%)", _r.approved)
 ctl.cleanup()
 view.close()
 
