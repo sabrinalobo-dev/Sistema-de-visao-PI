@@ -11,8 +11,8 @@ from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QCursor
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFileDialog,
-    QFormLayout, QGridLayout, QGroupBox, QHBoxLayout, QHeaderView, QLabel, QLineEdit,
-    QPushButton, QSpinBox, QTableWidget, QTableWidgetItem, QTabWidget, QVBoxLayout, QWidget,
+    QFormLayout, QFrame, QGridLayout, QGroupBox, QHBoxLayout, QHeaderView, QLabel, QLineEdit,
+    QPushButton, QScrollArea, QSpinBox, QTableWidget, QTableWidgetItem, QTabWidget, QVBoxLayout, QWidget,
 )
 
 from views.widgets import APP_STYLE, MUTED
@@ -67,11 +67,11 @@ class SettingsDialog(QDialog):
         self._tol_tables = {}   # etapa -> (tabela, [chaves])
 
         tabs = QTabWidget()
-        tabs.addTab(self._tab_camera(), "Câmera")
-        tabs.addTab(self._tab_processing(), "Processamento")
-        tabs.addTab(self._tab_modbus(), "Modbus")
-        tabs.addTab(self._tab_tolerances(), "Tolerâncias")
-        tabs.addTab(self._tab_system(), "Sistema")
+        tabs.addTab(self._scroll(self._tab_camera()), "Câmera")
+        tabs.addTab(self._scroll(self._tab_processing()), "Processamento")
+        tabs.addTab(self._scroll(self._tab_modbus()), "Modbus")
+        tabs.addTab(self._scroll(self._tab_tolerances()), "Tolerâncias")
+        tabs.addTab(self._scroll(self._tab_system()), "Sistema")
 
         buttons = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
         buttons.button(QDialogButtonBox.Save).setText("Salvar e aplicar")
@@ -82,6 +82,16 @@ class SettingsDialog(QDialog):
         lay = QVBoxLayout(self)
         lay.addWidget(tabs)
         lay.addWidget(buttons)
+
+    @staticmethod
+    def _scroll(inner: QWidget) -> QScrollArea:
+        """Coloca a aba numa área com rolagem vertical (aparece só se faltar espaço)."""
+        sc = QScrollArea()
+        sc.setWidgetResizable(True)
+        sc.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        sc.setFrameShape(QFrame.NoFrame)
+        sc.setWidget(inner)
+        return sc
 
     # ------------------------------------------------------------ abas
     def _tab_camera(self):
