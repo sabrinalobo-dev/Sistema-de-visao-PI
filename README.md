@@ -166,26 +166,19 @@ Qualquer estado --(erro/timeout)--> FALHA --(reset)--> AGUARDANDO_TORNO
 | Modo | Quem é quem | Quando usar |
 |---|---|---|
 | `simulacao` | sem rede | testes na bancada (botões na IHM) |
-| `servidor` | **PC = escravo**, CLP = mestre | CLP lê/escreve coils no PC (IP do PC, porta 502) |
-| `cliente` | **PC = mestre**, CLP = escravo | PC lê/escreve coils no CLP (informar IP do CLP) |
+| `servidor` | **PC = escravo**, CLP = mestre | CLP lê/escreve os registradores no PC (IP do PC, porta 502) |
+| `cliente` | **PC = mestre**, CLP = escravo | PC lê/escreve os registradores no CLP (informar IP do CLP) |
 
-**Coils** (endereços base 0, todos configuráveis):
+**Operação e status: 2 holding registers** (endereços base 0, configuráveis em Configurações → Modbus):
 
-| Coil | Direção | Sinal | Significado |
+| Reg | Direção | Nome | Valores |
 |---|---|---|---|
-| 0 | CLP → PC | `inspecao_torno` | robô colocou a peça vinda do torno |
-| 1 | CLP → PC | `peca_removida` | robô retirou a peça |
-| 2 | CLP → PC | `inspecao_fresa` | robô colocou a peça vinda da fresadora |
-| 3 | CLP → PC | `reset_falha` | reset remoto de falha |
-| 10 | PC → CLP | `pronto` | aguardando peça |
-| 11 | PC → CLP | `ocupado` | inspecionando |
-| 12 | PC → CLP | `aprovado` | resultado OK (mantido até `peca_removida`) |
-| 13 | PC → CLP | `reprovado` | resultado NOK (mantido até `peca_removida`) |
-| 14 | PC → CLP | `concluida` | resultado disponível |
-| 15 | PC → CLP | `erro` | falha (câmera, timeout) |
-| 16 | PC → CLP | `heartbeat` | alterna a cada 0,5 s (watchdog) |
+| 100 | CLP → PC | `command_register` | **0** nenhum · **1** peça do torno (`inspecao_torno`) · **2** peça da fresa (`inspecao_fresa`) · **3** peça removida (`peca_removida`) |
+| 101 | PC → CLP | `status_register` | **1** aguardando peça · **2** ocupado (inspecionando) · **3** aprovado · **4** reprovado · **5** falha |
 
-**Holding registers** (a partir de `registers_base`, padrão 0):
+Aprovado/reprovado ficam no status até o comando `3` (peça removida). Depois o status volta a `1`. Um comando fora de sequência (ex.: `2` quando o sistema espera a peça do torno) é ignorado e registrado no log da IHM.
+
+**Holding registers de dados** (a partir de `registers_base`, padrão 0, somente leitura para o CLP):
 
 | Reg | Conteúdo |
 |---|---|
@@ -195,14 +188,17 @@ Qualquer estado --(erro/timeout)--> FALHA --(reset)--> AGUARDANDO_TORNO
 | 3–6 | contadores: torno OK, torno NOK, fresa OK, fresa NOK |
 | 10–24 | medições × 100 da última inspeção, na ordem: **10** largura flange, **11** altura flange, **12** largura cubo, **13** altura cubo, **14** altura total, **15** desalinhamento cubo, **16** Ø externo, **17** Ø furo central, **18** Ø cubo (não usado), **19** concentricidade, **20** hexágono, **21** qtd furos, **22** Ø furos (pior caso), **23** PCD, **24** erro de passo (°). Só as características da etapa inspecionada têm valor; as demais ficam 0. |
 
-**Handshake recomendado no CLP:**
-1. Robô posiciona a peça e escreve `inspecao_torno = 1`.
-2. CLP aguarda `concluida = 1` e lê `aprovado`/`reprovado`.
-3. Robô retira a peça e escreve `peca_removida = 1`.
-4. As saídas de resultado desligam e `pronto` volta a 1.
-5. Monitore o `heartbeat`. Se ele parar de alternar por mais de 2 s, o PC caiu.
+Os registradores de comando e status não podem ficar dentro do bloco de dados (`registers_base` + 0..24). Se ficarem, o sistema avisa no log.
 
-No modo **servidor**, a opção *"zerar a coil de comando após ler"* (padrão ligada) faz o PC devolver a coil a 0 assim que a lê. O CLP só precisa escrever 1, como um pulso. **Se o CLP escrever o sinal continuamente (nível) a cada scan, desligue essa opção.** Caso contrário, cada escrita vira um novo comando.
+**Handshake recomendado no CLP:**
+1. Aguarde `status = 1` (aguardando).
+2. Robô posiciona a peça e escreve `comando = 1` (torno) ou `comando = 2` (fresa).
+3. O PC executa o comando e devolve `comando = 0`, que é a confirmação de recebimento. O status passa a `2` (ocupado).
+4. Aguarde `status = 3` (aprovado) ou `status = 4` (reprovado).
+5. Robô retira a peça e escreve `comando = 3`. O status volta a `1`.
+6. `status = 5` indica falha (câmera, timeout). O reset é feito pelo botão "Reset falha" da IHM.
+
+A opção *"zerar o registrador de comando após ler"* (padrão ligada) vale nos modos servidor e cliente. Com ela, o CLP só precisa escrever o código uma vez. **Se o CLP reescrever o código a cada scan, desligue essa opção e faça o próprio CLP voltar o comando a 0** quando o status mudar. Caso contrário, cada escrita vira um novo comando.
 
 ---
 
@@ -344,4 +340,4 @@ Todas as medidas da IHM, da imagem, do CSV e dos registers Modbus estão em **mm
 | Botão de simulação desabilitado | o sistema espera outro sinal: veja a barra de status / passo destacado no fluxo |
 | "Salvar imagem" não gravava | caminho com acentos (ex.: `Graduação`): o `cv2.imwrite` falha em silêncio no Windows. **Corrigido**: o sistema grava via `models/image_io.py` e confirma o caminho. |
 | Imagem de teste não abre como câmera | mesmo problema de acentos no `cv2.imread`, também **corrigido**. Vídeos (.mp4/.avi) em pasta com acento ainda podem falhar: prefira imagens ou copie o vídeo para uma pasta sem acento. |
-| Inspeções repetidas no modo servidor | o CLP escreve em nível: desative "zerar a coil de comando" |
+| Inspeções repetidas no modo servidor | o CLP escreve em nível: desative "zerar o registrador de comando" |

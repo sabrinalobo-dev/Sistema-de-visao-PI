@@ -17,25 +17,29 @@ from PySide6.QtWidgets import QApplication
 from controllers.main_controller import MainController
 from models.config_model import STAGES, ConfigModel
 from models.history_model import HistoryModel
-from models.inspection_flow_model import FLOW_STEPS, InspectionFlowModel
+from models.inspection_flow_model import (ACTIVE_INPUTS, ACTIVE_OUTPUTS, FLOW_STEPS,
+                                          InspectionFlowModel)
 from models.measurement_model import MeasurementModel
 from views.main_view import MainView
 
-INPUT_LABELS = {
+ALL_INPUT_LABELS = {
     "inspecao_torno": "Inspeção pós-torno",
-    "peca_removida": "Peça removida",
     "inspecao_fresa": "Inspeção pós-fresa",
-    "reset_falha": "Reset falha",
+    "peca_removida": "Peça removida",
+    "reset_falha": "Reset falha",          # sem uso no Modbus
 }
-OUTPUT_LABELS = {
-    "pronto": "Pronto",
+ALL_OUTPUT_LABELS = {
+    "pronto": "Aguardando",
     "ocupado": "Ocupado",
     "aprovado": "Aprovado",
     "reprovado": "Reprovado",
-    "concluida": "Inspeção concluída",
-    "erro": "Erro",
-    "heartbeat": "Heartbeat",
+    "concluida": "Inspeção concluída",     # sem uso no Modbus
+    "erro": "Erro",                        # sem uso no Modbus
+    "heartbeat": "Heartbeat",              # sem uso no Modbus
 }
+# A IHM mostra apenas os sinais ativos
+INPUT_LABELS = {n: ALL_INPUT_LABELS[n] for n in ACTIVE_INPUTS}
+OUTPUT_LABELS = {n: ALL_OUTPUT_LABELS[n] for n in ACTIVE_OUTPUTS}
 
 
 def main():

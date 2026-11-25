@@ -342,6 +342,36 @@ class TestFlow(unittest.TestCase):
         self.assertEqual(self.f.state, FlowState.AGUARDANDO_TORNO)
         self.assertFalse(self.f.outputs()["erro"])
 
+    def test_status_register(self):
+        """Código do holding register de status: 1 aguard. 2 ocup. 3 aprov. 4 reprov. 5 falha."""
+        f = self.f
+        self.assertEqual(f.status_code(), 1)
+        self.pulse("inspecao_torno")
+        self.assertEqual(f.status_code(), 2)
+        f.inspection_finished(True)
+        self.assertEqual(f.status_code(), 3)
+        self.pulse("peca_removida")
+        self.assertEqual(f.status_code(), 1)            # aguardando fresa
+        self.pulse("inspecao_fresa")
+        f.inspection_finished(False)
+        self.assertEqual(f.status_code(), 4)
+        f.fault("teste")
+        self.assertEqual(f.status_code(), 5)
+
+
+class TestModbusConfigMigration(unittest.TestCase):
+    def test_old_coil_maps_removed(self):
+        import json
+        path = os.path.join(tempfile.mkdtemp(), "cfg.json")
+        with open(path, "w", encoding="utf-8") as fh:
+            json.dump({"modbus": {"mode": "servidor", "inputs": {"inspecao_torno": 0},
+                                  "outputs": {"pronto": 10}}}, fh)
+        m = ConfigModel(path).data["modbus"]
+        self.assertNotIn("inputs", m)
+        self.assertNotIn("outputs", m)
+        self.assertEqual(m["mode"], "servidor")
+        self.assertEqual((m["command_register"], m["status_register"]), (100, 101))
+
 
 if __name__ == "__main__":
     unittest.main()

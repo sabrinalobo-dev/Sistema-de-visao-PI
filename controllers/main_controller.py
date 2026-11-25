@@ -16,7 +16,7 @@ Fluxo de dados
                      MainView (resultado, tabela, imagem)
                      InspectionFlowModel.inspection_finished(aprovado?)
                                                         │
-                     on_state_changed ──> ModbusController.set_outputs ──> CLP
+                     on_state_changed ──> ModbusController.set_status ──> CLP
 """
 import copy
 import os
@@ -259,7 +259,7 @@ class MainController:
         outs = self.flow.outputs()
         self.view.set_outputs({**outs, "heartbeat": self._hb})
         if self.modbus is not None:
-            self.modbus.set_outputs(outs)
+            self.modbus.set_status(self.flow.status_code())
             self.modbus.set_registers(self._build_registers())
 
     def _build_registers(self):
@@ -296,7 +296,7 @@ class MainController:
         if state in INSPECTING:
             hint = "Inspecionando... aguarde."
         elif state == FlowState.FALHA:
-            hint = "Em falha: clique em 'Reset'."
+            hint = "Em falha: clique em 'Reset falha'."
         else:
             hint = "Próximo sinal do robô: " + ", ".join(nxt)
         self.view.set_expected_signals(expected, hint)

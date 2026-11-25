@@ -264,8 +264,9 @@ class MainView(QMainWindow):
         self.g_sim = QGroupBox("Simulação do CLP (modo teste)")
         gs = QGridLayout(self.g_sim)
         gs.setVerticalSpacing(6)
-        sims = [("Peça do torno", "inspecao_torno"), ("Peça removida", "peca_removida"),
-                ("Peça da fresa", "inspecao_fresa"), ("Reset", "reset_falha")]
+        # reset_falha não é mais sinal do CLP (use o botão "Reset falha" da barra)
+        sims = [("Peça do torno", "inspecao_torno"), ("Peça da fresa", "inspecao_fresa"),
+                ("Peça removida", "peca_removida")]
         for i, (text, name) in enumerate(sims):
             b = QPushButton(text)
             b.setObjectName("sim")

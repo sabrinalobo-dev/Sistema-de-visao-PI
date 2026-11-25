@@ -11,10 +11,11 @@ from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QCursor
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFileDialog,
-    QFormLayout, QFrame, QGridLayout, QGroupBox, QHBoxLayout, QHeaderView, QLabel, QLineEdit,
+    QFormLayout, QFrame, QGroupBox, QHBoxLayout, QHeaderView, QLabel, QLineEdit,
     QPushButton, QScrollArea, QSpinBox, QTableWidget, QTableWidgetItem, QTabWidget, QVBoxLayout, QWidget,
 )
 
+from models.inspection_flow_model import COMMAND_CODES, INPUT_TEXT, STATUS_TEXT
 from views.widgets import APP_STYLE, MUTED
 
 
@@ -218,37 +219,33 @@ class SettingsDialog(QDialog):
         self._add(top, "modbus", "mode", "Modo:", mode)
         top.addRow("", _help(
             "simulacao: sem CLP, use os botões da IHM para testar.\n"
-            "servidor: o PC é o ESCRAVO; o CLP do robô (mestre) escreve/lê as coils no PC.\n"
-            "cliente: o PC é o MESTRE; lê/escreve as coils no CLP (informe o IP do CLP)."))
+            "servidor: o PC é o ESCRAVO; o CLP do robô (mestre) escreve/lê os registradores no PC.\n"
+            "cliente: o PC é o MESTRE; lê/escreve os registradores no CLP (informe o IP do CLP)."))
         self._add(top, "modbus", "host", "IP (escuta / CLP):", QLineEdit(str(m["host"])))
         self._add(top, "modbus", "port", "Porta TCP:", _spin(m["port"], 1, 65535))
         self._add(top, "modbus", "unit_id", "Unit ID (cliente):", _spin(m["unit_id"], 0, 255))
         self._add(top, "modbus", "poll_ms", "Ciclo de varredura (ms):", _spin(m["poll_ms"], 20, 5000, 10))
         self._add(top, "modbus", "timeout_s", "Timeout (s):", _dspin(m["timeout_s"], 0.1, 30, 0.1, 1))
-        ac = QCheckBox("Servidor: zerar a coil de comando após ler (CLP envia pulso)")
+        ac = QCheckBox("Zerar o registrador de comando após ler (confirmação de recebimento)")
         ac.setChecked(bool(m["auto_clear_inputs"]))
         self._add(top, "modbus", "auto_clear_inputs", "", ac)
         wr = QCheckBox("Escrever estado e medições em holding registers (x100)")
         wr.setChecked(bool(m["write_registers"]))
         self._add(top, "modbus", "write_registers", "", wr)
-        self._add(top, "modbus", "registers_base", "Endereço base dos registers:",
+        self._add(top, "modbus", "registers_base", "Endereço base dos registers de dados:",
                   _spin(m["registers_base"], 0, 65000))
         v.addLayout(top)
 
-        addr = QGroupBox("Endereços das coils (base 0)")
-        g = QGridLayout(addr)
-        g.addWidget(QLabel("Entradas (CLP → PC)"), 0, 0, 1, 2)
-        g.addWidget(QLabel("Saídas (PC → CLP)"), 0, 2, 1, 2)
-        for i, (name, a) in enumerate(m["inputs"].items(), start=1):
-            g.addWidget(QLabel(name), i, 0)
-            sp = _spin(a, 0, 65535)
-            self._w[("modbus.inputs", name)] = sp
-            g.addWidget(sp, i, 1)
-        for i, (name, a) in enumerate(m["outputs"].items(), start=1):
-            g.addWidget(QLabel(name), i, 2)
-            sp = _spin(a, 0, 65535)
-            self._w[("modbus.outputs", name)] = sp
-            g.addWidget(sp, i, 3)
+        addr = QGroupBox("Registradores de operação e status (holding registers, base 0)")
+        g = QFormLayout(addr)
+        self._add(g, "modbus", "command_register", "Comando (CLP → PC):",
+                  _spin(m.get("command_register", 100), 0, 65535))
+        self._add(g, "modbus", "status_register", "Status (PC → CLP):",
+                  _spin(m.get("status_register", 101), 0, 65535))
+        cmds = "  ".join(f"{c} = {INPUT_TEXT[n]}" for c, n in COMMAND_CODES.items())
+        sts = "  ".join(f"{c} = {t}" for c, t in STATUS_TEXT.items() if c)
+        g.addRow("", _help(f"Comando: 0 = nenhum  {cmds}\nStatus: {sts}\n"
+                           "Não use endereços dentro do bloco de dados (base + 0..24)."))
         v.addWidget(addr)
         v.addStretch(1)
         return w
@@ -399,12 +396,7 @@ class SettingsDialog(QDialog):
     def get_config(self) -> dict:
         cfg = copy.deepcopy(self.cfg)
         for (section, key), w in self._w.items():
-            if section == "modbus.inputs":
-                cfg["modbus"]["inputs"][key] = int(self._value(w))
-            elif section == "modbus.outputs":
-                cfg["modbus"]["outputs"][key] = int(self._value(w))
-            else:
-                cfg[section][key] = self._value(w)
+            cfg[section][key] = self._value(w)
         cfg.setdefault("approval", {})
         cfg["approval"]["use_percent"] = self.chk_pct.isChecked()
         cfg["approval"]["min_similarity_pct"] = self.spin_pct.value()

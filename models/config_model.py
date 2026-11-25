@@ -126,24 +126,11 @@ DEFAULT_CONFIG = {
         "unit_id": 1,
         "poll_ms": 100,
         "timeout_s": 1.0,
-        # Endereços (base 0) das COILS
-        "inputs": {               # CLP -> PC
-            "inspecao_torno": 0,  # robô colocou a peça vinda do torno
-            "peca_removida": 1,   # robô removeu a peça
-            "inspecao_fresa": 2,  # robô colocou a peça vinda da fresadora
-            "reset_falha": 3,
-        },
-        "outputs": {              # PC -> CLP
-            "pronto": 10,
-            "ocupado": 11,
-            "aprovado": 12,
-            "reprovado": 13,
-            "concluida": 14,
-            "erro": 15,
-            "heartbeat": 16,
-        },
-        # Modo servidor: após ler uma coil de comando = 1, o PC a zera
-        # (confirmação de recebimento). O CLP só precisa escrever 1.
+        # Troca de operação/status por 2 HOLDING REGISTERS (endereços base 0)
+        "command_register": 100,  # CLP -> PC: 1 peça do torno, 2 peça da fresa, 3 peça removida
+        "status_register": 101,   # PC -> CLP: 1 aguardando, 2 ocupado, 3 aprovado, 4 reprovado, 5 falha
+        # Após ler um comando != 0, o PC zera o registrador de comando
+        # (confirmação de recebimento). O CLP só precisa escrever o código.
         "auto_clear_inputs": True,
         "write_registers": True,
         "registers_base": 0,      # holding registers com estado + medições (x100)
@@ -207,6 +194,11 @@ def _migrate(loaded: dict) -> dict:
         if proc.get("threshold_mode", "otsu") == "otsu":
             proc["threshold_mode"] = "fundo"
         loaded["config_version"] = CONFIG_VERSION
+    mb = loaded.get("modbus")
+    if isinstance(mb, dict):
+        # Mapas de coils antigos: a troca agora é por holding registers
+        mb.pop("inputs", None)
+        mb.pop("outputs", None)
     tol = loaded.get("tolerances", {})
     if "torno" in tol and "largura_flange" not in tol["torno"]:
         # Etapa torno antiga (vista superior) -> passa a ser vista lateral

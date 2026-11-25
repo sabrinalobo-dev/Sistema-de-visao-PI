@@ -56,21 +56,8 @@
         "unit_id": 1,
         "poll_ms": 100,
         "timeout_s": 1.0,
-        "inputs": {
-            "inspecao_torno": 0,
-            "peca_removida": 1,
-            "inspecao_fresa": 2,
-            "reset_falha": 3
-        },
-        "outputs": {
-            "pronto": 10,
-            "ocupado": 11,
-            "aprovado": 12,
-            "reprovado": 13,
-            "concluida": 14,
-            "erro": 15,
-            "heartbeat": 16
-        },
+        "command_register": 100,
+        "status_register": 101,
         "auto_clear_inputs": true,
         "write_registers": true,
         "registers_base": 0

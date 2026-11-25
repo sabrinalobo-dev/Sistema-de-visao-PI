@@ -72,6 +72,30 @@ INPUT_TEXT = {
 }
 OUTPUT_NAMES = ["pronto", "ocupado", "aprovado", "reprovado", "concluida", "erro"]
 
+# Sinais efetivamente trocados com o CLP e exibidos na IHM. Os demais
+# (reset_falha, concluida, erro, heartbeat) continuam no código e no
+# config.json, mas ficam SEM USO no Modbus.
+ACTIVE_INPUTS = ["inspecao_torno", "inspecao_fresa", "peca_removida"]
+ACTIVE_OUTPUTS = ["pronto", "ocupado", "aprovado", "reprovado"]   # pronto = "Aguardando"
+
+# Troca com o CLP por 2 HOLDING REGISTERS (ver controllers/modbus_controller.py)
+# Registrador de COMANDO (CLP -> PC): o CLP escreve o código; o PC zera após ler.
+COMMAND_CODES = {
+    1: "inspecao_torno",   # robô colocou a peça vinda do torno
+    2: "inspecao_fresa",   # robô colocou a peça vinda da fresadora
+    3: "peca_removida",    # robô retirou a peça
+}
+# Registrador de STATUS (PC -> CLP)
+STATUS_AGUARDANDO, STATUS_OCUPADO, STATUS_APROVADO, STATUS_REPROVADO, STATUS_FALHA = 1, 2, 3, 4, 5
+STATUS_TEXT = {
+    0: "sem status",
+    STATUS_AGUARDANDO: "aguardando peça",
+    STATUS_OCUPADO: "ocupado (inspecionando)",
+    STATUS_APROVADO: "aprovado",
+    STATUS_REPROVADO: "reprovado",
+    STATUS_FALHA: "falha",
+}
+
 
 class InspectionFlowModel:
     def __init__(self, restart_after_torno_reject: bool = True):
@@ -235,3 +259,18 @@ class InspectionFlowModel:
             "concluida": in_result,
             "erro": s == FlowState.FALHA,
         }
+
+    def status_code(self) -> int:
+        """Valor do registrador de STATUS enviado ao CLP (ver STATUS_TEXT)."""
+        s = self.state
+        if s == FlowState.FALHA:
+            return STATUS_FALHA
+        if s in (FlowState.INSPECIONANDO_TORNO, FlowState.INSPECIONANDO_FRESA):
+            return STATUS_OCUPADO
+        if s in (FlowState.RESULTADO_TORNO, FlowState.RESULTADO_FRESA):
+            if self.last_result is True:
+                return STATUS_APROVADO
+            if self.last_result is False:
+                return STATUS_REPROVADO
+            return 0
+        return STATUS_AGUARDANDO

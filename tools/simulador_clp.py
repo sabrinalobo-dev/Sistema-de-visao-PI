@@ -15,6 +15,7 @@ Exemplos (mesmo PC):
 
 Obs.: no Linux, portas < 1024 (ex.: 502) exigem privilégios; para testes use 5020.
 Os endereços são lidos do mesmo config/config.json do sistema.
+A troca é feita por 2 holding registers: comando (CLP -> PC) e status (PC -> CLP).
 """
 import argparse
 import json
@@ -23,7 +24,7 @@ import sys
 import time
 
 from PySide6.QtCore import QThread, QTimer, Signal
-from PySide6.QtWidgets import (QApplication, QGridLayout, QGroupBox, QHBoxLayout, QLabel,
+from PySide6.QtWidgets import (QApplication, QGroupBox, QHBoxLayout, QLabel,
                                QPlainTextEdit, QPushButton, QSpinBox, QVBoxLayout, QWidget)
 from pyModbusTCP.client import ModbusClient
 from pyModbusTCP.server import ModbusServer
@@ -31,12 +32,19 @@ from pyModbusTCP.server import ModbusServer
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 from models.config_model import DEFAULT_CONFIG  # noqa: E402
+from models.inspection_flow_model import (COMMAND_CODES, STATUS_AGUARDANDO,  # noqa: E402
+                                          STATUS_APROVADO, STATUS_FALHA, STATUS_OCUPADO,
+                                          STATUS_REPROVADO, STATUS_TEXT)
 
 STATE_AGUARDANDO_FRESA = 4
+CMD = {name: code for code, name in COMMAND_CODES.items()}   # nome -> código
+STATUS_COLORS = {STATUS_AGUARDANDO: "#1f6fd6", STATUS_OCUPADO: "#e0a526",
+                 STATUS_APROVADO: "#1f9d55", STATUS_REPROVADO: "#d64545",
+                 STATUS_FALHA: "#d64545"}
 
 
 class Link:
-    """Abstrai o acesso às coils nos dois modos (mestre / escravo)."""
+    """Abstrai o acesso aos holding registers nos dois modos (mestre / escravo)."""
 
     def __init__(self, mode, host, port, unit_id):
         self.mode = mode
@@ -46,16 +54,11 @@ class Link:
             self.srv = ModbusServer(host=host, port=port, no_block=True)
             self.srv.start()
 
-    def write_coil(self, addr, value):
+    def write_reg(self, addr, value):
         if self.mode == "mestre":
-            return bool(self.cli.write_single_coil(addr, value))
-        self.srv.data_bank.set_coils(addr, [value])
+            return bool(self.cli.write_single_register(addr, value))
+        self.srv.data_bank.set_holding_registers(addr, [value])
         return True
-
-    def read_coils(self, addr, n):
-        if self.mode == "mestre":
-            return self.cli.read_coils(addr, n)
-        return self.srv.data_bank.get_coils(addr, n)
 
     def read_regs(self, addr, n):
         if self.mode == "mestre":
@@ -77,27 +80,27 @@ class AutoCycle(QThread):
         super().__init__()
         self.sim, self.cycles, self.running = sim, cycles, True
 
-    def wait_output(self, name, value, timeout=30):
+    def wait_status(self, codes, timeout=30):
         t0 = time.time()
         while self.running and time.time() - t0 < timeout:
-            outs = self.sim.read_outputs()
-            if outs and outs.get(name) == value:
-                return outs
+            st = self.sim.read_status()
+            if st in codes:
+                return st
             time.sleep(0.1)
-        raise TimeoutError(f"timeout aguardando '{name}'={value}")
+        names = " / ".join(STATUS_TEXT[c] for c in codes)
+        raise TimeoutError(f"timeout aguardando status '{names}'")
 
-    def step(self, signal, stage):
-        self.wait_output("pronto", True)
-        self.log.emit(f"Robô coloca peça ({stage}) -> pulso '{signal}'")
-        self.sim.pulse(signal)
-        outs = self.wait_output("concluida", True)
-        res = "APROVADO" if outs["aprovado"] else "REPROVADO"
-        self.log.emit(f"   resultado {stage}: {res}")
+    def step(self, command, stage):
+        self.wait_status({STATUS_AGUARDANDO})
+        self.log.emit(f"Robô coloca peça ({stage}) -> comando {CMD[command]} '{command}'")
+        self.sim.send(command)
+        st = self.wait_status({STATUS_APROVADO, STATUS_REPROVADO})
+        self.log.emit(f"   resultado {stage}: {STATUS_TEXT[st].upper()}")
         time.sleep(1.0)
-        self.log.emit("Robô remove a peça -> pulso 'peca_removida'")
-        self.sim.pulse("peca_removida")
-        self.wait_output("concluida", False)
-        return outs["aprovado"]
+        self.log.emit(f"Robô remove a peça -> comando {CMD['peca_removida']} 'peca_removida'")
+        self.sim.send("peca_removida")
+        self.wait_status({STATUS_AGUARDANDO})
+        return st == STATUS_APROVADO
 
     def run(self):
         try:
@@ -122,30 +125,31 @@ class Simulator(QWidget):
     def __init__(self, args, cfg):
         super().__init__()
         self.setWindowTitle(f"Simulador de CLP — modo {args.modo} ({args.host}:{args.porta})")
-        self.inputs, self.outputs = cfg["inputs"], cfg["outputs"]
+        self.cmd_addr = int(cfg.get("command_register", 100))
+        self.status_addr = int(cfg.get("status_register", 101))
         self.reg_base = int(cfg.get("registers_base", 0))
         host = args.host if args.modo == "mestre" else (args.host or "0.0.0.0")
         self.link = Link(args.modo, host, args.porta, int(cfg.get("unit_id", 1)))
         self.auto = None
 
         lay = QVBoxLayout(self)
-        g_in = QGroupBox("Sinais do robô -> PC (pulso de 0,5 s)")
+        g_in = QGroupBox(f"Comandos do robô -> PC (holding register {self.cmd_addr})")
         gi = QHBoxLayout(g_in)
-        for name in self.inputs:
-            b = QPushButton(name)
-            b.clicked.connect(lambda _=False, n=name: self.pulse(n))
+        for code, name in COMMAND_CODES.items():
+            b = QPushButton(f"{code} — {name}")
+            b.clicked.connect(lambda _=False, n=name: self.send(n))
             gi.addWidget(b)
         lay.addWidget(g_in)
 
-        g_out = QGroupBox("Saídas do sistema de visão (PC -> robô)")
-        go = QGridLayout(g_out)
-        self.leds = {}
-        for i, name in enumerate(self.outputs):
-            led = QLabel(f"● {name}")
-            self.leds[name] = led
-            go.addWidget(led, i // 4, i % 4)
-        self.lbl_regs = QLabel("registers: —")
-        go.addWidget(self.lbl_regs, 2, 0, 1, 4)
+        g_out = QGroupBox(f"Sistema de visão -> robô (status no holding register {self.status_addr})")
+        go = QVBoxLayout(g_out)
+        self.lbl_status = QLabel("status: —")
+        go.addWidget(self.lbl_status)
+        self.lbl_cmd = QLabel("comando: —")
+        go.addWidget(self.lbl_cmd)
+        self.lbl_regs = QLabel("registers de dados: —")
+        self.lbl_regs.setWordWrap(True)
+        go.addWidget(self.lbl_regs)
         lay.addWidget(g_out)
 
         row = QHBoxLayout()
@@ -174,31 +178,27 @@ class Simulator(QWidget):
     def add_log(self, msg):
         self.log.appendPlainText(f"[{time.strftime('%H:%M:%S')}] {msg}")
 
-    def pulse(self, name):
-        addr = int(self.inputs[name])
-        if self.link.write_coil(addr, True):
-            QTimer.singleShot(500, lambda: self.link.write_coil(addr, False))
-        else:
-            self.add_log(f"Falha ao escrever '{name}' (sem comunicação?)")
+    def send(self, name):
+        """Escreve o código do comando; o PC zera o registrador ao receber."""
+        if not self.link.write_reg(self.cmd_addr, CMD[name]):
+            self.add_log(f"Falha ao escrever comando '{name}' (sem comunicação?)")
 
-    def read_outputs(self):
-        addrs = list(self.outputs.values())
-        first, n = min(addrs), max(addrs) - min(addrs) + 1
-        bits = self.link.read_coils(first, n)
-        if bits is None:
-            return None
-        return {k: bool(bits[a - first]) for k, a in self.outputs.items()}
+    def read_status(self):
+        regs = self.link.read_regs(self.status_addr, 1)
+        return None if not regs else int(regs[0])
 
     def refresh(self):
-        outs = self.read_outputs()
-        colors = {"aprovado": "#1f9d55", "reprovado": "#d64545", "erro": "#d64545",
-                  "ocupado": "#e0a526"}
-        for name, led in self.leds.items():
-            on = bool(outs and outs.get(name))
-            c = colors.get(name, "#1f9d55") if on else "#888"
-            led.setStyleSheet(f"color: {c}; font-weight: {'700' if on else '400'};")
-        regs = self.link.read_regs(self.reg_base, 25)
-        self.lbl_regs.setText("sem comunicação" if outs is None else f"registers: {regs}")
+        st = self.read_status()
+        if st is None:
+            self.lbl_status.setText("status: sem comunicação")
+            self.lbl_status.setStyleSheet("font-size: 16px; font-weight: 700; color: #888;")
+            return
+        self.lbl_status.setText(f"status: {st} — {STATUS_TEXT.get(st, 'desconhecido')}")
+        self.lbl_status.setStyleSheet("font-size: 16px; font-weight: 700; "
+                                      f"color: {STATUS_COLORS.get(st, '#888')};")
+        cmd = self.link.read_regs(self.cmd_addr, 1)
+        self.lbl_cmd.setText(f"comando: {cmd[0] if cmd else '—'}  (0 = recebido pelo PC)")
+        self.lbl_regs.setText(f"registers de dados: {self.link.read_regs(self.reg_base, 25)}")
 
     def start_auto(self):
         self.stop_auto()

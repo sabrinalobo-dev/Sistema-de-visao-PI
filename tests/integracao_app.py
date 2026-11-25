@@ -26,7 +26,7 @@ from pyModbusTCP.client import ModbusClient  # noqa: E402
 from controllers.main_controller import MainController  # noqa: E402
 from gerar_imagens_teste import generate  # noqa: E402
 from main import INPUT_LABELS, OUTPUT_LABELS  # noqa: E402
-from models import (FLOW_STEPS, STAGES, ConfigModel, FlowState, HistoryModel,  # noqa: E402
+from models import (COMMAND_CODES, FLOW_STEPS, STAGES, ConfigModel, FlowState, HistoryModel,  # noqa: E402
                     InspectionFlowModel, MeasurementModel)
 from views.main_view import MainView  # noqa: E402
 
@@ -125,7 +125,10 @@ view.close()
 print("FASE B — Modbus TCP real (sistema = servidor, cliente = CLP)")
 cfg, flow, view, ctl = build("servidor")
 wait(lambda: ctl.camera.last_frame() is not None)
-inp, out = cfg.data["modbus"]["inputs"], cfg.data["modbus"]["outputs"]
+CMD_REG = cfg.data["modbus"]["command_register"]
+STS_REG = cfg.data["modbus"]["status_register"]
+CMD = {name: code for code, name in COMMAND_CODES.items()}
+AGUARD, OCUP, APROV, REPROV = 1, 2, 3, 4
 log = []
 plc_done = threading.Event()
 
@@ -133,37 +136,35 @@ plc_done = threading.Event()
 def plc_script():
     c = ModbusClient(host="127.0.0.1", port=PORT, unit_id=1, timeout=2, auto_open=True)
 
-    def outs():
-        bits = c.read_coils(min(out.values()), 7)
-        return None if bits is None else {k: bits[a - min(out.values())] for k, a in out.items()}
+    def status():
+        r = c.read_holding_registers(STS_REG, 1)
+        return None if not r else r[0]
 
-    def wait_out(name, val, t=10):
+    def wait_status(val, t=10):
         t0 = time.time()
         while time.time() - t0 < t:
-            o = outs()
-            if o and o[name] == val:
-                return o
+            if status() == val:
+                return val
             time.sleep(0.05)
-        raise TimeoutError(name)
+        raise TimeoutError(f"status {val} (último: {status()})")
 
     try:
-        wait_out("pronto", True)
-        hb = set()
-        for _ in range(15):
-            hb.add(outs()["heartbeat"])
-            time.sleep(0.1)
-        log.append(("heartbeat alternando", hb == {True, False}))
-        c.write_single_coil(inp["inspecao_torno"], True)
-        o = wait_out("concluida", True)
-        log.append(("CLP leu aprovado (torno)", o["aprovado"] and not o["reprovado"]))
+        wait_status(AGUARD)
+        log.append(("CLP lê status 'aguardando' (1)", True))
+        c.write_single_register(CMD_REG, CMD["inspecao_torno"])
+        wait_status(APROV)
+        log.append(("CLP leu status 'aprovado' (3) no torno", True))
         regs = c.read_holding_registers(0, 25)
         log.append((f"registers {regs[:3]} / largura flange x100 = {regs[10]}",
                     regs[0] == 3 and regs[1] == 1 and 5990 <= regs[10] <= 6010))
-        log.append(("coil de comando zerada pelo PC (auto_clear)",
-                    c.read_coils(inp["inspecao_torno"], 1) == [False]))
-        c.write_single_coil(inp["peca_removida"], True)
-        wait_out("concluida", False)
-        wait_out("pronto", True)
+        log.append(("registrador de comando zerado pelo PC (auto_clear)",
+                    c.read_holding_registers(CMD_REG, 1) == [0]))
+        c.write_single_register(CMD_REG, CMD["inspecao_fresa"])   # fora de sequência
+        time.sleep(0.5)
+        log.append(("comando fora de sequência ignorado (status segue 'aprovado')",
+                    status() == APROV))
+        c.write_single_register(CMD_REG, CMD["peca_removida"])
+        wait_status(AGUARD)
         log.append(("estado AGUARDANDO_FRESA no register", c.read_holding_registers(0, 1) == [4]))
     except Exception as exc:
         log.append((f"script CLP: {exc}", False))
@@ -191,16 +192,21 @@ ctl.modbus.stop()
 cfg.data["modbus"]["port"] = PORT + 1
 ctl._start_modbus()
 wait(lambda: ctl.camera.last_frame() is not None)
-check("PC (cliente) escreveu 'pronto' no CLP",
-      wait(lambda: db.get_coils(out["pronto"], 1) == [True], 5))
-db.set_coils(inp["inspecao_torno"], [True])          # CLP mantém o sinal em nível
+check("PC (cliente) escreveu status 'aguardando' no CLP",
+      wait(lambda: db.get_holding_registers(STS_REG, 1) == [AGUARD], 5))
+db.set_holding_registers(CMD_REG, [CMD["inspecao_torno"]])
 check("inspeção disparada pelo CLP", wait(lambda: flow.state == FlowState.RESULTADO_TORNO))
-check("CLP recebeu 'aprovado'", wait(lambda: db.get_coils(out["aprovado"], 1) == [True], 5))
-db.set_coils(inp["inspecao_torno"], [False])
-db.set_coils(inp["peca_removida"], [True])
+check("PC zerou o comando no CLP", db.get_holding_registers(CMD_REG, 1) == [0])
+check("CLP recebeu status 'aprovado'",
+      wait(lambda: db.get_holding_registers(STS_REG, 1) == [APROV], 5))
+db.set_holding_registers(CMD_REG, [CMD["peca_removida"]])
 check("aguardando fresa", wait(lambda: flow.state == FlowState.AGUARDANDO_FRESA))
-db.set_coils(inp["peca_removida"], [False])
-check("CLP viu 'aprovado' desligar", wait(lambda: db.get_coils(out["aprovado"], 1) == [False], 5))
+check("CLP viu status voltar a 'aguardando'",
+      wait(lambda: db.get_holding_registers(STS_REG, 1) == [AGUARD], 5))
+db.set_holding_registers(CMD_REG, [CMD["inspecao_fresa"]])
+check("CLP viu status 'ocupado' ou resultado da fresa",
+      wait(lambda: db.get_holding_registers(STS_REG, 1)[0] in (OCUP, APROV, REPROV), 5))
+check("inspeção da fresa concluída", wait(lambda: flow.state == FlowState.RESULTADO_FRESA))
 plc.stop()
 check("detecta perda de comunicação", wait(lambda: "sem comunicação" in view.chip_modbus.text(), 8))
 ctl.cleanup()
