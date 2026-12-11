@@ -1,18 +1,18 @@
 {
     "config_version": 3,
     "camera": {
-        "source": "0",
-        "device_name": "C270",
+        "source": "1",
+        "device_name": "Logi C270 HD WebCam",
         "fresa_source": "",
         "fresa_device_name": "",
         "backend": "auto",
-        "width": 1280,
-        "height": 720,
+        "width": 500,
+        "height": 484,
         "auto_exposure": true,
-        "exposure": -6,
-        "brightness": 128,
-        "contrast": 32,
-        "gain": 0
+        "exposure": -6.0,
+        "brightness": 128.0,
+        "contrast": 32.0,
+        "gain": 0.0
     },
     "processing": {
         "blur_kernel": 5,
@@ -22,13 +22,14 @@
         "chroma_min_luma": 90,
         "background_files": {
             "torno": "",
-            "fresa": ""
+            "fresa": "config\\fundo_fresa.png"
         },
         "threshold_value": 120,
         "polarity": "auto",
-        "min_part_area_px": 20000,
-        "min_hole_area_px": 40,
+        "min_part_area_px": 4000,
+        "min_hole_area_px": 20,
         "min_hole_circularity": 0.65,
+        "auto_planify": true,
         "frames_per_inspection": 15,
         "live_window": 15,
         "live_deadband_mm": 0.02,
@@ -39,14 +40,28 @@
     },
     "calibration": {
         "torno": {
-            "pixels_per_mm": 0.3749,
-            "reference_mm": 500.0,
-            "date": "2026-11-04 20:35:46"
+            "pixels_per_mm": 0.335,
+            "reference_mm": 380.0,
+            "date": "2026-12-09 19:43:58",
+            "chessboard": {
+                "cols": 10,
+                "rows": 7,
+                "square_mm": 24.0
+            },
+            "rectify": {},
+            "check": {}
         },
         "fresa": {
-            "pixels_per_mm": 0.4965,
-            "reference_mm": 480.0,
-            "date": "2026-11-04 20:36:31"
+            "pixels_per_mm": 0.5645,
+            "reference_mm": 300.0,
+            "date": "2026-12-08 17:22:32",
+            "chessboard": {
+                "cols": 10,
+                "rows": 7,
+                "square_mm": 25.0
+            },
+            "rectify": {},
+            "check": {}
         }
     },
     "modbus": {
@@ -60,99 +75,175 @@
         "status_register": 101,
         "auto_clear_inputs": true,
         "write_registers": true,
-        "registers_base": 0
+        "registers_base": 0,
+        "register_map": {
+            "estado": {
+                "address": 0,
+                "enabled": true
+            },
+            "resultado": {
+                "address": 1,
+                "enabled": true
+            },
+            "etapa": {
+                "address": 2,
+                "enabled": true
+            },
+            "cont_torno_ok": {
+                "address": 3,
+                "enabled": true
+            },
+            "cont_torno_nok": {
+                "address": 4,
+                "enabled": true
+            },
+            "cont_fresa_ok": {
+                "address": 5,
+                "enabled": true
+            },
+            "cont_fresa_nok": {
+                "address": 6,
+                "enabled": true
+            },
+            "val_largura_flange": {
+                "address": 10,
+                "enabled": true
+            },
+            "val_altura_flange": {
+                "address": 11,
+                "enabled": true
+            },
+            "val_largura_cubo": {
+                "address": 12,
+                "enabled": true
+            },
+            "val_altura_cubo": {
+                "address": 13,
+                "enabled": true
+            },
+            "val_altura_total": {
+                "address": 14,
+                "enabled": true
+            },
+            "val_desalinhamento_cubo": {
+                "address": 15,
+                "enabled": true
+            },
+            "val_diametro_furo_central": {
+                "address": 16,
+                "enabled": true
+            },
+            "val_quantidade_furos": {
+                "address": 17,
+                "enabled": true
+            },
+            "val_diametro_furos": {
+                "address": 18,
+                "enabled": true
+            },
+            "res_largura_flange": {
+                "address": 20,
+                "enabled": true
+            },
+            "res_altura_flange": {
+                "address": 21,
+                "enabled": true
+            },
+            "res_largura_cubo": {
+                "address": 22,
+                "enabled": true
+            },
+            "res_altura_cubo": {
+                "address": 23,
+                "enabled": true
+            },
+            "res_altura_total": {
+                "address": 24,
+                "enabled": true
+            },
+            "res_desalinhamento_cubo": {
+                "address": 25,
+                "enabled": true
+            },
+            "res_diametro_furo_central": {
+                "address": 26,
+                "enabled": true
+            },
+            "res_quantidade_furos": {
+                "address": 27,
+                "enabled": true
+            },
+            "res_diametro_furos": {
+                "address": 28,
+                "enabled": true
+            }
+        }
     },
     "approval": {
         "use_percent": true,
-        "min_similarity_pct": 80.0
+        "min_similarity_pct": 90.0,
+        "use_tolerance": {
+            "torno": true,
+            "fresa": true
+        }
     },
     "tolerances": {
         "torno": {
             "largura_flange": {
                 "enabled": true,
-                "nominal": 60.0,
-                "tol_inf": -0.2,
-                "tol_sup": 0.2
+                "nominal": 380.0,
+                "tol_inf": -0.5,
+                "tol_sup": 0.5
             },
             "altura_flange": {
-                "enabled": true,
+                "enabled": false,
                 "nominal": 8.0,
-                "tol_inf": -0.15,
-                "tol_sup": 0.15
+                "tol_inf": -0.5,
+                "tol_sup": 0.5
             },
             "largura_cubo": {
                 "enabled": true,
-                "nominal": 30.0,
-                "tol_inf": -0.2,
-                "tol_sup": 0.2
+                "nominal": 140.0,
+                "tol_inf": -2.5,
+                "tol_sup": 2.5
             },
             "altura_cubo": {
                 "enabled": true,
-                "nominal": 10.0,
-                "tol_inf": -0.15,
-                "tol_sup": 0.15
+                "nominal": 120.0,
+                "tol_inf": -2.5,
+                "tol_sup": 2.5
             },
             "altura_total": {
-                "enabled": true,
+                "enabled": false,
                 "nominal": 18.0,
-                "tol_inf": -0.2,
-                "tol_sup": 0.2
+                "tol_inf": -0.5,
+                "tol_sup": 0.5
             },
             "desalinhamento_cubo": {
-                "enabled": true,
+                "enabled": false,
                 "nominal": 0.0,
                 "tol_inf": 0.0,
                 "tol_sup": 0.3
             }
         },
         "fresa": {
-            "diametro_externo": {
-                "enabled": true,
-                "nominal": 60.0,
-                "tol_inf": -0.2,
-                "tol_sup": 0.2
-            },
             "diametro_furo_central": {
                 "enabled": true,
-                "nominal": 12.0,
-                "tol_inf": -0.1,
-                "tol_sup": 0.15
-            },
-            "concentricidade": {
-                "enabled": true,
-                "nominal": 0.0,
-                "tol_inf": 0.0,
-                "tol_sup": 0.3
-            },
-            "hexagono_entre_faces": {
-                "enabled": true,
-                "nominal": 26.0,
-                "tol_inf": -0.2,
-                "tol_sup": 0.2
+                "nominal": 6.0,
+                "tol_inf": -0.5,
+                "tol_sup": 0.5
             },
             "quantidade_furos": {
                 "enabled": true,
-                "nominal": 6,
-                "tol_inf": 0,
-                "tol_sup": 0
+                "nominal": 6.0,
+                "tol_inf": 0.0,
+                "tol_sup": 0.0
             },
             "diametro_furos": {
                 "enabled": true,
-                "nominal": 5.0,
-                "tol_inf": -0.1,
-                "tol_sup": 0.15
-            },
-            "diametro_primitivo": {
-                "enabled": true,
-                "nominal": 46.0,
-                "tol_inf": -0.2,
-                "tol_sup": 0.2
-            },
-            "erro_passo_angular": {
-                "enabled": true,
-                "nominal": 0.0,
-                "tol_inf": 0.0,
-                "tol_sup": 1.0
+                "nominal": 2.5,
+                "tol_inf": -0.5,
+                "tol_sup": 0.5
             }
         }
     },

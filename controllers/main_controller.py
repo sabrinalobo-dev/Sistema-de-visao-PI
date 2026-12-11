@@ -22,13 +22,16 @@ import copy
 import os
 from datetime import datetime
 
+import numpy as np
+
 from PySide6.QtCore import QTimer
 
 from controllers.camera_discovery import resolve_camera_config, scan_cameras
 from controllers.camera_thread import CameraThread, bgr_to_qimage
 from controllers.modbus_controller import ModbusController
-from models.config_model import CHARACTERISTICS, REGISTER_ORDER, STAGE_VIEW, STAGES, ConfigModel
+from models.config_model import CHARACTERISTICS, STAGE_KEYS, STAGE_VIEW, STAGES, ConfigModel
 from models.flange_inspector import FlangeInspector
+from models.rectifier import PlaneRectifier, RectifyError
 from models.history_model import HistoryModel
 from models.image_io import imread, imwrite
 from models.inspection_flow_model import INPUT_TEXT, STATE_TEXT, FlowState, InspectionFlowModel
@@ -56,6 +59,7 @@ class MainController:
         self.modbus = None
         self._calib_dialog = None
         self._last_result: InspectionResult = None
+        self._last_by_stage = {}            # etapa -> último resultado (Modbus)
         self._busy_tags = set()             # pedidos de análise em andamento
         self._camera_name_ok = True
         self._camera_key = None             # (fonte, nome) da câmera aberta
@@ -155,6 +159,60 @@ class MainController:
                     out[st] = img
         return out
 
+    # ---- planificação com tabuleiro xadrez ---------------------------------
+    def _load_rectifiers(self) -> dict:
+        cal = self.config.section("calibration")
+        return {st: PlaneRectifier.from_dict(cal[st].get("rectify")) for st in STAGES}
+
+    def _rectify_info(self):
+        cal = self.config.section("calibration")
+        info = {st: (cal[st].get("rectify") or {}).get("report") for st in STAGES}
+        boards = {st: cal[st].get("chessboard", {}) for st in STAGES}
+        return info, boards
+
+    def _refresh_calib_dialog(self):
+        if self._calib_dialog is not None:
+            self._calib_dialog.set_rectify_info(*self._rectify_info())
+            cal = self.config.section("calibration")
+            self._calib_dialog.set_checks({st: cal[st].get("check", {}) for st in STAGES})
+
+    def compute_rectification(self, stage: str, cols_sq: int, rows_sq: int, square_mm: float):
+        """Calcula a planificação da etapa com o tabuleiro que está na imagem."""
+        self._ensure_camera(stage)
+        frame = self.camera.last_frame() if self.camera is not None else None
+        cal = self.config.section("calibration")[stage]
+        cal["chessboard"] = {"cols": int(cols_sq), "rows": int(rows_sq), "square_mm": float(square_mm)}
+        try:
+            # cantos INTERNOS = casas - 1
+            rect, rep = PlaneRectifier.from_chessboard(frame, cols_sq - 1, rows_sq - 1, square_mm)
+        except RectifyError as exc:
+            self.config.save()
+            self.view.append_log(f"Planificação '{STAGES[stage]}' falhou: {exc}")
+            if self._calib_dialog is not None:
+                self._calib_dialog.show_rectify_error(str(exc))
+            return
+        rep["date"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        cal["rectify"] = rect.to_dict()
+        cal["check"] = {}          # a geometria mudou: o erro antigo não vale mais
+        self.config.save()
+        if self.camera is not None:
+            self.camera.set_rectifiers(self._load_rectifiers())
+        self.view.append_log(
+            f"Planificação '{STAGES[stage]}' calculada: escala do tabuleiro {rep['ppm']:.4f} px/mm, "
+            f"inclinação {rep['tilt_deg']:.1f}°, erro médio {rep['mean_err_mm']:.3f} mm "
+            f"(máx {rep['max_err_mm']:.3f} mm). Refaça a escala desta etapa.")
+        self._refresh_calib_dialog()
+
+    def clear_rectification(self, stage: str):
+        cal = self.config.section("calibration")[stage]
+        cal["rectify"] = {}
+        cal["check"] = {}
+        self.config.save()
+        if self.camera is not None:
+            self.camera.set_rectifiers(self._load_rectifiers())
+        self.view.append_log(f"Planificação '{STAGES[stage]}' removida. Refaça a escala desta etapa.")
+        self._refresh_calib_dialog()
+
     def _background_status(self) -> dict:
         status = {}
         for st in STAGES:
@@ -173,6 +231,16 @@ class MainController:
         frame = self.camera.last_frame() if self.camera is not None else None
         if frame is None:
             self.view.show_message("Capturar fundo", "A câmera não está enviando imagens.", True)
+            return
+        if self.camera.inspector.part_present(frame) and not self.view.ask_yes_no(
+                "Capturar fundo",
+                "Parece que há uma PEÇA na imagem.\n\n"
+                "O fundo precisa ser capturado com a mesa VAZIA. Se a peça ficar no fundo, "
+                "ela some da máscara enquanto estiver lá e, quando for retirada, o lugar dela "
+                "vira uma peça fantasma.\n\n"
+                "Retire a peça e clique em 'Capturar fundo' de novo.\n\n"
+                "Capturar mesmo assim?", self._calib_dialog):
+            self.view.append_log(f"Captura do fundo '{STAGES[stage]}' cancelada: peça na imagem.")
             return
         rel = os.path.join("config", f"fundo_{stage}.png")
         if not imwrite(self._bg_path(stage, rel), frame, 100):
@@ -216,6 +284,7 @@ class MainController:
         self.camera = CameraThread(cam_cfg, self.config.section("processing"))
         self.camera.set_ppm(self.measurement.ppm)
         self.camera.set_backgrounds(self._load_backgrounds())
+        self.camera.set_rectifiers(self._load_rectifiers())
         self.camera.set_live_stage(stage)
         self.camera.set_show_mask(getattr(self, "_show_mask", False))
         self.camera.frame_ready.connect(self.view.display_frame)
@@ -260,23 +329,40 @@ class MainController:
         self.view.set_outputs({**outs, "heartbeat": self._hb})
         if self.modbus is not None:
             self.modbus.set_status(self.flow.status_code())
-            self.modbus.set_registers(self._build_registers())
+            self.modbus.set_data(self._build_registers())
 
-    def _build_registers(self):
-        """Holding registers: estado, resultado, etapa, contadores e medições x100."""
+    def _build_registers(self) -> dict:
+        """Valores das informações enviadas ao CLP; o endereço de cada uma vem
+        de Configurações > Holding registers (modbus.register_map)."""
         res = self.flow.last_result
-        stage = self.flow.current_stage
         c = self.flow.count
-        regs = [self.flow.state.value, 0 if res is None else (1 if res else 2),
-                {"torno": 1, "fresa": 2}.get(stage, 0),
-                c["torno_ok"], c["torno_nok"], c["fresa_ok"], c["fresa_nok"], 0, 0, 0]
-        values = {}
-        if self._last_result is not None:
-            values = {ch.key: ch.value for ch in self._last_result.characteristics}
-        for key in REGISTER_ORDER:
-            v = values.get(key)
-            regs.append(0 if v is None else int(round(v * 100)))
-        return regs
+        return {
+            "estado": self.flow.state.value,
+            "resultado": 0 if res is None else (1 if res else 2),
+            "etapa": {"torno": 1, "fresa": 2}.get(self.flow.current_stage, 0),
+            "cont_torno_ok": c["torno_ok"], "cont_torno_nok": c["torno_nok"],
+            "cont_fresa_ok": c["fresa_ok"], "cont_fresa_nok": c["fresa_nok"],
+            **self._measure_registers(),
+        }
+
+    def _measure_registers(self) -> dict:
+        """
+        Para cada medida, da ÚLTIMA inspeção da sua etapa:
+          val_<medida>: valor — mm x 100; contagem (un) como inteiro; sem medida -> 0
+          res_<medida>: 0 não inspecionada (desativada ou tolerância desligada),
+                        1 aprovada, 2 reprovada
+        """
+        out = {}
+        for stage, keys in STAGE_KEYS.items():
+            res = self._last_by_stage.get(stage)
+            chars = {ch.key: ch for ch in res.characteristics} if res else {}
+            for key in keys:
+                ch = chars.get(key)
+                v = None if ch is None else ch.value
+                out["val_" + key] = 0 if v is None else int(round(v if ch.unit == "un" else v * 100))
+                inspected = ch is not None and ch.enabled and ch.judged
+                out["res_" + key] = 0 if not inspected else (1 if ch.ok else 2)
+        return out
 
     def _blink_heartbeat(self):
         self._hb = not self._hb
@@ -296,7 +382,7 @@ class MainController:
         if state in INSPECTING:
             hint = "Inspecionando... aguarde."
         elif state == FlowState.FALHA:
-            hint = "Em falha: clique em 'Reset falha'."
+            hint = "Em falha: clique em 'Reset falha' (ou o CLP envia o comando 4)."
         else:
             hint = "Próximo sinal do robô: " + ", ".join(nxt)
         self.view.set_expected_signals(expected, hint)
@@ -328,8 +414,9 @@ class MainController:
             self.flow.fault("Tempo de inspeção esgotado (câmera não respondeu)")
 
     def reset_fault(self):
-        """Botão 'Reset falha' da IHM. O reset vindo do CLP/simulação chama
-        flow.reset() direto; os dois caem em _on_flow_reset."""
+        """Botão 'Reset falha' da IHM. O reset vindo do CLP (comando 4 no
+        registrador de comando) chama flow.reset() direto; os dois caem em
+        _on_flow_reset."""
         self.flow.reset()
 
     def _on_flow_reset(self):
@@ -337,6 +424,7 @@ class MainController:
         self._busy_tags.discard("auto:torno")
         self._busy_tags.discard("auto:fresa")
         self._last_result = None
+        self._last_by_stage = {}
         self.view.set_result("aguardando", "AGUARDANDO", "Sistema resetado")
 
     # ============================================================ visão
@@ -372,8 +460,9 @@ class MainController:
         tol = self.config.section("tolerances")[stage]
         result = self.measurement.evaluate(feats, stage, tol, self.config.section("approval"))
         overlay = FlangeInspector.draw_overlay(frame, feats, stage, self.measurement.pixels_per_mm(stage),
-                                               result.characteristics)
+                                               result.characteristics if result.use_tolerance else None)
         self._last_result = result
+        self._last_by_stage[stage] = result
 
         try:
             self.history.record(result, overlay, origin="automatico" if origin == "auto" else "manual")
@@ -394,11 +483,13 @@ class MainController:
         sub = f"{prefix}{STAGES[result.stage]} — {result.timestamp:%H:%M:%S}"
         if not result.approved:
             sub += "\n" + (", ".join(result.failed_items()) or result.message)
+        elif not result.use_tolerance:
+            sub += "\nSomente medição (tolerância desligada)"
         self.view.set_result("aprovado" if result.approved else "reprovado", title, sub)
         rows = [{
             "label": c.label, "unit": c.unit, "nominal": c.nominal, "lower": c.lower,
             "upper": c.upper, "value_text": c.value_text(), "ok": c.ok, "enabled": c.enabled,
-            "similarity": c.similarity,
+            "similarity": c.similarity, "judged": c.judged,
         } for c in result.characteristics]
         self.view.show_measurements(f"{prefix}{STAGES[result.stage]} — {result.message}", rows)
         self.view.display_inspection_image(bgr_to_qimage(overlay))
@@ -429,10 +520,11 @@ class MainController:
                                    True)
             return
         overlay = self.camera.last_overlay()
+        ts = datetime.now()   # horário da captura (escrito na imagem com as medições)
         try:
-            paths = [self.history.save_image(frame, "original", ext=".png")]
+            paths = [self.history.save_image(frame, "original", ts=ts, ext=".png")]
             if overlay is not None:
-                paths.append(self.history.save_image(overlay, "medicoes"))
+                paths.append(self.history.save_image(overlay, "medicoes", ts=ts, stamp=True))
         except OSError as exc:
             self.view.append_log(f"ERRO ao salvar imagem: {exc}")
             self.view.show_message("Salvar imagem", f"Não foi possível salvar a imagem:\n\n{exc}\n\n"
@@ -469,9 +561,12 @@ class MainController:
         dlg.capture_background_requested.connect(self.capture_background)
         dlg.clear_background_requested.connect(self.clear_background)
         dlg.set_background_status(self._background_status())
+        dlg.rectify_requested.connect(self.compute_rectification)
+        dlg.clear_rectify_requested.connect(self.clear_rectification)
         dlg.measure_requested.connect(self._start_calibration_measure)
         dlg.apply_requested.connect(self._apply_calibration)
         self._calib_dialog = dlg
+        self._refresh_calib_dialog()
         dlg.exec()
         self._calib_dialog = None
         if self.flow.current_stage:
@@ -492,8 +587,28 @@ class MainController:
             return
         # lateral: largura do retângulo maior | superior: Ø externo
         measured = feats.flange_w if getattr(feats, "view", "") == "lateral" else feats.outer.d
-        ppm = self.measurement.compute_ppm(measured, self._calib_dialog.reference_mm())
+        ref_mm = self._calib_dialog.reference_mm()
+        ppm = self.measurement.compute_ppm(measured, ref_mm)
         self._calib_dialog.show_measurement(measured, ppm)
+        # ---- ERRO DE MEDIÇÃO: a referência medida com a escala ATUAL x real
+        stage = self._calib_stage
+        cur = self.measurement.pixels_per_mm(stage)
+        samples = [v for v in getattr(feats, "calib_samples", []) if v is not None]
+        scale = cur if cur > 0 else ppm
+        check = {"ref_mm": round(ref_mm, 4), "n": len(samples),
+                 "std_mm": round(float(np.std(samples)) / scale, 4) if len(samples) >= 2 and scale > 0 else None,
+                 "measured_mm": None, "error_mm": None, "error_pct": None,
+                 "date": datetime.now().strftime("%Y-%m-%d %H:%M:%S")}
+        if cur > 0:
+            mm = measured / cur
+            check.update(measured_mm=round(mm, 4), error_mm=round(mm - ref_mm, 4),
+                         error_pct=round(100.0 * (mm - ref_mm) / ref_mm, 3))
+            self.view.append_log(f"Erro de medição '{STAGES[stage]}': real {ref_mm:.3f} mm, medido "
+                                 f"{mm:.3f} mm, erro {mm - ref_mm:+.3f} mm")
+        self.config.section("calibration")[stage]["check"] = check
+        self.config.save()
+        self._calib_dialog.set_checks({st: self.config.section("calibration")[st].get("check", {})
+                                       for st in STAGES})
 
     def _apply_calibration(self, stage: str, ppm: float):
         self.measurement.set_calibration(stage, ppm)
@@ -549,6 +664,10 @@ class MainController:
         self.config.replace(new_cfg)
         sysc = self.config.section("system")
         self.history.configure(self.config.output_dir(), bool(sysc["save_images"]))
+        try:
+            self.history.create_result_folders()
+        except OSError as exc:
+            self.view.append_log(f"ERRO ao criar as pastas de imagens: {exc}")
         self.flow.restart_after_torno_reject = bool(sysc["restart_after_torno_reject"])
         self.view.append_log("Configurações salvas. Reiniciando câmera e Modbus...")
         self._timeout.stop()

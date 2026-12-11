@@ -8,6 +8,9 @@ Controller de aquisição de imagem (thread da câmera).
 - Quando o MainController pede uma análise (``request_analysis``), coleta os
   próximos N quadros, analisa cada um com o FlangeInspector (Model) e devolve
   a mediana das medidas pelo sinal ``analysis_ready``.
+- Se a etapa tiver PLANIFICAÇÃO por tabuleiro xadrez (``set_rectifiers``),
+  cada quadro e o fundo de referência são planificados antes de medir; o
+  vídeo ao vivo também mostra a imagem planificada.
 
 Todo o processamento pesado acontece AQUI (fora da thread da interface),
 então a IHM nunca congela.
@@ -60,6 +63,8 @@ class CameraThread(QThread):
         self._open_driver_dialog = False
         self.show_mask = False        # "Ver máscara": pinta de verde o que é peça
         self.backgrounds = {}         # {etapa: imagem do fundo vazio}
+        self.rectifiers = {}          # {etapa: PlaneRectifier} (planificação por tabuleiro)
+        self._bg_rect = {}            # cache: fundo já planificado por etapa
         self.ppm = {}                 # escala por etapa {"torno": px/mm, ...}
         self.live_stage = "torno"
         self._running = True
@@ -84,7 +89,33 @@ class CameraThread(QThread):
         self.live_stage = stage
 
     def set_backgrounds(self, backgrounds: dict) -> None:
-        self.backgrounds = dict(backgrounds)
+        with self._lock:
+            self.backgrounds = dict(backgrounds)
+            self._bg_rect = {}
+            self._reset_live()
+
+    def set_rectifiers(self, rectifiers: dict) -> None:
+        """Planificação por etapa ({etapa: PlaneRectifier}); ausente = sem planificar."""
+        with self._lock:
+            self.rectifiers = {k: v for k, v in rectifiers.items() if v is not None}
+            self._bg_rect = {}
+            self._reset_live()
+
+    def _rectify(self, frame, stage: str):
+        rect = self.rectifiers.get(stage)
+        return rect.apply(frame) if rect is not None else frame
+
+    def _bg_for(self, stage: str):
+        """Fundo da etapa, planificado do mesmo jeito que os quadros."""
+        if stage not in self._bg_rect:
+            bg = self.backgrounds.get(stage)
+            self._bg_rect[stage] = None if bg is None else self._rectify(bg, stage)
+        return self._bg_rect[stage]
+
+    def _reset_live(self) -> None:
+        """Fundo mudou: descarta os números ao vivo antigos."""
+        self.stabilizer.reset()
+        self._live_feats = None
 
     @staticmethod
     def _stage_of(tag: str) -> str:
@@ -94,10 +125,10 @@ class CameraThread(QThread):
     def set_show_mask(self, on: bool) -> None:
         self.show_mask = bool(on)
 
-    def _mask_preview(self, frame):
+    def _mask_preview(self, frame, stage: str):
         """Pinta de verde o que o sistema considera PEÇA (ajuste de luz/fundo)."""
-        blurred = self.inspector._prepare(frame)
-        mask, _ = self.inspector._segment(frame, blurred, self.backgrounds.get(self.live_stage))
+        mask, _ = self.inspector._segment(frame, self.inspector._prepare(frame),
+                                          self._bg_for(stage))
         tinted = frame.copy()
         sel = mask > 0
         tinted[sel] = (0.45 * frame[sel] + 0.55 * np.array([0, 255, 0])).astype(np.uint8)
@@ -217,32 +248,40 @@ class CameraThread(QThread):
                     current_req = self._requests.popleft()
                     collected = []
 
-            # --- pedido de análise (inspeção / calibração)
+            # --- pedido de análise (inspeção / calibração). Com tabuleiro, o
+            # quadro é planificado antes; a vista superior ainda passa pela
+            # planificação automática pelo contorno externo.
             if current_req is not None:
                 tag, n, view = current_req
-                bg = self.backgrounds.get(self._stage_of(tag))
-                collected.append(self.inspector.analyze(frame, view, bg))
+                st_req = self._stage_of(tag)
+                fr = self._rectify(frame, st_req)
+                collected.append(self.inspector.analyze(fr, view, self._bg_for(st_req)))
                 if len(collected) >= n:
                     feats = FlangeInspector.median_features(collected)
-                    self.analysis_ready.emit(tag, frame.copy(), feats)
+                    if tag.startswith("calib"):
+                        # medida da referência em CADA quadro -> repetibilidade
+                        feats.calib_samples = [
+                            (f.flange_w if view == "lateral" else (f.outer.d if f.outer else None))
+                            for f in collected if f.found]
+                    self.analysis_ready.emit(tag, fr.copy(), feats)
                     current_req, collected = None, []
 
             # --- vídeo ao vivo: analisa a cada 2 quadros, mas DESENHA em todos
             # (com a última análise) — a imagem não pisca.
             frame_count += 1
-            base = self._mask_preview(frame) if self.show_mask else frame
-            show = base
+            st = self.live_stage
+            live = self._rectify(frame, st)
+            show = self._mask_preview(live, st) if self.show_mask else live
             if self.live_overlay:
-                st = self.live_stage
                 ppm = self.ppm.get(st, 0.0)
                 if current_req is None and frame_count % 2 == 0:
-                    feats = self.inspector.analyze(frame, STAGE_VIEW.get(st, "superior"),
-                                                   self.backgrounds.get(st))
+                    feats = self.inspector.analyze(live, STAGE_VIEW.get(st, "superior"), self._bg_for(st))
                     self._live_feats = self.stabilizer.update(feats, ppm)
                 if self._live_feats is not None:
-                    show = FlangeInspector.draw_overlay(base, self._live_feats, st, ppm)
-                with self._lock:
-                    self._last_overlay = show
+                    # a sobreposição planifica a imagem do mesmo jeito que a medição
+                    show = FlangeInspector.draw_overlay(show, self._live_feats, st, ppm)
+            with self._lock:
+                self._last_overlay = show
             self.frame_ready.emit(bgr_to_qimage(show))
 
         if cap is not None:

@@ -138,6 +138,48 @@ def _draw_side_frontlight(with_part=True, with_shadow=True, ppm=6.0, seed=0, W=1
     return np.clip(img,0,255).astype(np.uint8)
 
 
+
+def draw_chessboard_view(cols_sq=10, rows_sq=7, square_mm=20.0, tilt_deg=0.0, k1=0.0,
+                         board=True, circles=(), W=1280, H=720, dist_mm=320.0):
+    """
+    Tabuleiro xadrez (``cols_sq`` x ``rows_sq`` CASAS) num plano visto por uma
+    câmera pinhole INCLINADA de ``tilt_deg`` e com distorção radial ``k1``
+    (como a lente da webcam). ``circles`` = [(x_mm, y_mm, d_mm), ...] no
+    mesmo plano (coordenadas do canto do tabuleiro, com 40 mm de margem).
+    ``board=False`` desenha só os círculos (mesma pose da câmera).
+    """
+    s0 = 4.0                                            # px/mm do plano
+    pw_mm, ph_mm = cols_sq * square_mm + 80, rows_sq * square_mm + 80
+    plane = np.full((int(ph_mm * s0), int(pw_mm * s0)), 200, np.uint8)
+    if board:
+        for i in range(rows_sq):
+            for j in range(cols_sq):
+                if (i + j) % 2 == 0:
+                    x0, y0 = int((40 + j * square_mm) * s0), int((40 + i * square_mm) * s0)
+                    plane[y0:y0 + int(square_mm * s0), x0:x0 + int(square_mm * s0)] = 30
+    for x, y, d in circles:
+        cv2.circle(plane, (int(x * s0), int(y * s0)), int(d / 2 * s0), 40, -1, cv2.LINE_AA)
+    f = 0.9 * W
+    a = np.deg2rad(tilt_deg)
+    R = np.array([[1, 0, 0], [0, np.cos(a), -np.sin(a)], [0, np.sin(a), np.cos(a)]])
+    R = cv2.Rodrigues(np.array([0.0, 0.0, np.deg2rad(4.0)]))[0] @ R
+    K = np.array([[f, 0, W / 2], [0, f, H / 2], [0, 0, 1]])
+    t = np.array([0, 0, dist_mm]) - R @ np.array([pw_mm / 2, ph_mm / 2, 0])
+    Hm = K @ np.column_stack([R[:, 0], R[:, 1], t]) @ np.diag([1 / s0, 1 / s0, 1])
+    img = cv2.warpPerspective(plane, Hm, (W, H), borderValue=200, flags=cv2.INTER_AREA)
+    if k1:
+        cx, cy = W / 2, H / 2
+        u, v = np.meshgrid(np.arange(W, dtype=np.float64), np.arange(H, dtype=np.float64))
+        x, y = (u - cx) / f, (v - cy) / f
+        xu, yu = x.copy(), y.copy()
+        for _ in range(20):                             # inverte x_d = x_u (1 + k1 r²)
+            r2 = xu * xu + yu * yu
+            xu, yu = x / (1 + k1 * r2), y / (1 + k1 * r2)
+        img = cv2.remap(img, (xu * f + cx).astype(np.float32), (yu * f + cy).astype(np.float32),
+                        cv2.INTER_LINEAR, borderValue=200)
+    return cv2.cvtColor(img, cv2.COLOR_GRAY2BGR)
+
+
 def generate(out_dir="imagens_teste", ppm=10.0, ref=60.0):
     os.makedirs(out_dir, exist_ok=True)
     nominal = dict(outer_d=60.0, bore_d=12.0)
@@ -160,13 +202,15 @@ def generate(out_dir="imagens_teste", ppm=10.0, ref=60.0):
         "torno_luz_frente": _draw_side_frontlight(True, True, seed=1),
         "fundo_vazio_luz_frente": _draw_side_frontlight(False, False, seed=2),
         # Após a fresadora — VISTA SUPERIOR
-        "fresa_ok": _draw_flange(ppm, **nominal, hex_af=26.0, hex_rot=0.0, holes_d=5.0, pcd=46.0),
-        "fresa_nok_excentrico": _draw_flange(ppm, **nominal, hex_af=26.0, holes_d=5.0, pcd=46.0,
+        # (cubo CILÍNDRICO; após a fresa só os furos são inspecionados)
+        "fresa_ok": _draw_flange(ppm, **nominal, hub_d=26.0, holes_d=5.0, pcd=46.0),
+        "fresa_nok_excentrico": _draw_flange(ppm, **nominal, hub_d=26.0, holes_d=5.0, pcd=46.0,
                                              bore_offset=(0.4, 0.2)),
-        "fresa_nok_furo": _draw_flange(ppm, **nominal, hex_af=26.0, holes_d=[5, 5, 5, 5.6, 5, 5], pcd=46.0),
-        "fresa_nok_faltando_furo": _draw_flange(ppm, **nominal, hex_af=26.0, holes_d=5.0, pcd=46.0, n_holes=5),
-        "fresa_nok_hexagono": _draw_flange(ppm, **nominal, hex_af=27.0, hex_rot=12.0, holes_d=5.0, pcd=46.0),
-        "fresa_nok_passo": _draw_flange(ppm, **nominal, hex_af=26.0, holes_d=5.0, pcd=46.0,
+        "fresa_nok_furo": _draw_flange(ppm, **nominal, hub_d=26.0, holes_d=[5, 5, 5, 5.6, 5, 5], pcd=46.0),
+        "fresa_nok_faltando_furo": _draw_flange(ppm, **nominal, hub_d=26.0, holes_d=5.0, pcd=46.0, n_holes=5),
+        "fresa_nok_furo_central": _draw_flange(ppm, outer_d=60.0, bore_d=12.6, hub_d=26.0,
+                                               holes_d=5.0, pcd=46.0),
+        "fresa_nok_passo": _draw_flange(ppm, **nominal, hub_d=26.0, holes_d=5.0, pcd=46.0,
                                         hole_shift=[0, 0, 2.5, 0, 0, 0]),
     }
     for name, img in imgs.items():

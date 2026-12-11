@@ -63,6 +63,11 @@ class FlangeFeatures:
     hex_rotation_deg: Optional[float] = None
     hub_roundness: Optional[float] = None      # desvio padrão relativo do raio
     hub_center: Optional[Tuple[float, float]] = None   # centro usado no ajuste do hexágono
+    # Planificação automática: transformação afim 2x3 (imagem da câmera ->
+    # imagem planificada) que transforma a elipse do contorno externo em
+    # círculo. Todas as medidas acima estão na imagem PLANIFICADA.
+    warp: Optional[np.ndarray] = None
+    tilt_ratio: Optional[float] = None         # eixo menor / eixo maior antes de planificar
 
     @property
     def concentricity_px(self) -> Optional[float]:
@@ -370,6 +375,21 @@ class FlangeInspector:
         k = k + 1 if k % 2 == 0 else k
         return cv2.GaussianBlur(gray, (k, k), 0) if k > 1 else gray
 
+    def part_present(self, frame_bgr: np.ndarray) -> bool:
+        """
+        Há uma peça na imagem? (sem usar fundo capturado: modelo de gradiente
+        da moldura). Usado para impedir que o "fundo vazio" seja capturado
+        COM a peça — senão, ao retirar a peça, o lugar dela vira uma peça
+        fantasma (o fundo vazio fica "diferente" do fundo gravado).
+        """
+        if frame_bgr is None or frame_bgr.size == 0:
+            return False
+        mask, _ = self._segment(frame_bgr, self._prepare(frame_bgr), None)
+        contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        min_area = 0.5 * float(self.params.get("min_part_area_px", 20000))
+        idx, _ = self.pick_part(contours, mask.shape, min_area)
+        return idx >= 0
+
     def analyze(self, frame_bgr: np.ndarray, view: str = "superior", background=None):
         """
         Analisa um quadro. ``view`` = "superior" (topo, etapa fresa) ou
@@ -383,8 +403,38 @@ class FlangeInspector:
             return self.side.analyze(mask, contrast)
         return self._analyze_top(blurred, mask, contrast)
 
+    # ---- planificação automática ---------------------------------------
+    @staticmethod
+    def planify_affine(outer_cnt: np.ndarray) -> Tuple[Optional[np.ndarray], Optional[float]]:
+        """
+        A borda externa da flange é um CÍRCULO. Com a câmera inclinada ele
+        aparece como ELIPSE (o lado inclinado encurta). Ajusta a elipse ao
+        contorno e devolve a transformação afim que ESTICA a imagem na
+        direção do eixo menor até a elipse virar círculo (mantém o centro e
+        o eixo maior) -> imagem planificada, mesma escala em X e Y.
+        Retorna (matriz 2x3, eixo menor / eixo maior) ou (None, None).
+        """
+        pts = outer_cnt.reshape(-1, 2)
+        if len(pts) < 20:
+            return None, None
+        (cx, cy), (a, b), ang = cv2.fitEllipse(pts.astype(np.float32))
+        major, minor = max(a, b), min(a, b)
+        if major <= 0 or minor / major < 0.80:
+            return None, None          # não é um círculo inclinado: não mexe
+        theta = np.radians(ang if a < b else ang + 90.0)   # direção do eixo MENOR
+        d = np.array([np.cos(theta), np.sin(theta)])
+        L = np.eye(2) + (major / minor - 1.0) * np.outer(d, d)
+        c = np.array([cx, cy])
+        return np.hstack([L, (c - L @ c)[:, None]]), float(minor / major)
+
+    @staticmethod
+    def warp_image(img: np.ndarray, A: np.ndarray, nearest: bool = False) -> np.ndarray:
+        return cv2.warpAffine(img, A, (img.shape[1], img.shape[0]),
+                              flags=cv2.INTER_NEAREST if nearest else cv2.INTER_LINEAR,
+                              borderMode=cv2.BORDER_REPLICATE)
+
     def _analyze_top(self, blurred: np.ndarray, mask: np.ndarray,
-                     contrast: np.ndarray) -> FlangeFeatures:
+                     contrast: np.ndarray, planified: bool = False) -> FlangeFeatures:
         p = self.params
         feats = FlangeFeatures()
         gray = blurred
@@ -402,6 +452,16 @@ class FlangeInspector:
             feats.message = msg
             return feats
         outer_cnt = contours[outer_idx]
+
+        # ---- 1b. Planifica a imagem (elipse -> círculo) e mede de novo nela
+        if not planified and p.get("auto_planify", True):
+            A, ratio = self.planify_affine(outer_cnt)
+            if A is not None:
+                f = self._analyze_top(self.warp_image(blurred, A),
+                                      self.warp_image(mask, A, nearest=True),
+                                      self.warp_image(contrast, A), planified=True)
+                f.warp, f.tilt_ratio = A, ratio
+                return f
 
         outer = fit_circle_robust(outer_cnt.reshape(-1, 2))
         if outer is None:
@@ -429,6 +489,12 @@ class FlangeInspector:
                     candidates.append((circ, dist, circularity, area))
             child = hierarchy[child][0]  # próximo irmão
 
+        # Furos ESCUROS: com luz de frente, um furo estreito e profundo não
+        # mostra o fundo — a câmera vê a parede do furo na sombra, que a
+        # diferença de fundo classifica como peça. Procura, dentro do disco,
+        # regiões bem mais escuras que o metal ao redor.
+        candidates += self._dark_holes(gray, mask, outer, candidates, min_hole_area)
+
         bore_cands = [c for c in candidates if c[1] < 0.25 * outer.r]
         if bore_cands:
             feats.bore = max(bore_cands, key=lambda c: c[3])[0]
@@ -454,6 +520,39 @@ class FlangeInspector:
         feats.found = True
         feats.message = "OK"
         return feats
+
+    @staticmethod
+    def _dark_holes(gray: np.ndarray, mask: np.ndarray, outer: Circle,
+                    existing: list, min_area: float) -> list:
+        """Furos vistos como regiões escuras dentro do disco da peça."""
+        H, W = gray.shape[:2]
+        disk = np.zeros((H, W), np.uint8)
+        cv2.circle(disk, (int(round(outer.cx)), int(round(outer.cy))),
+                   int(outer.r * 0.97), 255, -1)
+        metal = gray[(disk > 0) & (mask > 0)]
+        if metal.size < 50:
+            return []
+        thr = 0.5 * float(np.median(metal))
+        dark = ((gray < thr) & (disk > 0) & (mask > 0)).astype(np.uint8) * 255
+        dark = cv2.morphologyEx(dark, cv2.MORPH_OPEN,
+                                cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3)))
+        contours, _ = cv2.findContours(dark, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
+        found = []
+        for c in contours:
+            area = cv2.contourArea(c)
+            perim = cv2.arcLength(c, True)
+            if area < min_area or perim <= 0 or len(c) < 5:
+                continue
+            circ = fit_circle_robust(c.reshape(-1, 2))
+            if circ is None:
+                continue
+            if any(np.hypot(circ.cx - e[0].cx, circ.cy - e[0].cy) < max(circ.r, e[0].r)
+                   for e in existing):
+                continue   # já encontrado pela diferença de fundo
+            circ = refine_circle_edge(gray, circ, half_window=min(4.0, 0.6 * circ.r)) or circ
+            dist = np.hypot(circ.cx - outer.cx, circ.cy - outer.cy)
+            found.append((circ, dist, 4.0 * np.pi * area / (perim * perim), area))
+        return found
 
     def _caliper(self, gray: np.ndarray, feats: FlangeFeatures, cx: float, cy: float):
         """
@@ -595,6 +694,10 @@ class FlangeInspector:
         out.hub_roundness = med([f.hub_roundness for f in good])
         out.hub_points = base.hub_points
         out.hub_center = base.hub_center
+        warps = [f.warp for f in good if f.warp is not None]
+        if warps:
+            out.warp = np.median(np.stack(warps), axis=0)
+            out.tilt_ratio = med([f.tilt_ratio for f in good])
 
         # Furos: associa cada furo da base ao furo mais próximo nos outros quadros
         holes = []
@@ -623,7 +726,16 @@ class FlangeInspector:
         if getattr(feats, "view", "") == "lateral":
             img = SideInspector.draw(frame_bgr, feats, ppm, char_results)
         else:
+            warp = getattr(feats, "warp", None)
+            if warp is not None:
+                # mostra a imagem PLANIFICADA, onde as medidas foram feitas
+                frame_bgr = FlangeInspector.warp_image(frame_bgr, warp)
             img = FlangeInspector._draw_top(frame_bgr, feats, stage, ppm, char_results)
+            if feats.tilt_ratio is not None:
+                tilt = np.degrees(np.arccos(min(1.0, feats.tilt_ratio)))
+                cv2.putText(img, f"Imagem planificada (inclinacao {tilt:.1f} graus compensada)",
+                            (12, img.shape[0] - 14), cv2.FONT_HERSHEY_SIMPLEX, 0.6,
+                            (0, 220, 255), 2, cv2.LINE_AA)
         if ppm <= 0:
             img = draw_not_calibrated(img)
         return img
@@ -666,11 +778,15 @@ class FlangeInspector:
             return img
 
         o = feats.outer
-        circle(o, col("diametro_externo"), 2)
-        cx, cy = int(o.cx), int(o.cy)
-        cv2.drawMarker(img, (cx, cy), YELLOW, cv2.MARKER_CROSS, 20, 1, cv2.LINE_AA)
-        cv2.putText(img, f"D ext {fmt(o.d)}", (int(o.cx - o.r), int(o.cy - o.r) - 10),
-                    cv2.FONT_HERSHEY_SIMPLEX, 0.8, col("diametro_externo"), 2, cv2.LINE_AA)
+        if stage == "fresa":
+            # Após a fresa só os FUROS são inspecionados: o contorno externo é
+            # apenas referência (fino, sem cota) e o cubo não é desenhado.
+            circle(o, CYAN, 1)
+        else:
+            circle(o, col("diametro_externo"), 2)
+            cv2.putText(img, f"D ext {fmt(o.d)}", (int(o.cx - o.r), int(o.cy - o.r) - 10),
+                        cv2.FONT_HERSHEY_SIMPLEX, 0.8, col("diametro_externo"), 2, cv2.LINE_AA)
+        cv2.drawMarker(img, (int(o.cx), int(o.cy)), YELLOW, cv2.MARKER_CROSS, 20, 1, cv2.LINE_AA)
 
         if feats.bore is not None:
             b = feats.bore
@@ -678,32 +794,18 @@ class FlangeInspector:
             cv2.putText(img, f"D furo {fmt(b.d)}", (int(b.cx + b.r) + 5, int(b.cy) + 5),
                         cv2.FONT_HERSHEY_SIMPLEX, 0.7, col("diametro_furo_central"), 2, cv2.LINE_AA)
 
-        if feats.hub_points is not None:
-            for x, y in feats.hub_points[::3]:
-                cv2.circle(img, (int(x), int(y)), 1, MAG, -1)
-            hc = feats.hub_center or (o.cx, o.cy)
-            if stage == "fresa" and feats.hex_across_flats is not None:
-                a = feats.hex_across_flats / 2.0
-                rc = a / np.cos(np.deg2rad(30))
-                pts = []
-                for k in range(6):
-                    # vértices em δ = ±30°, ou seja, θ = φ + 60°·k
-                    ang = np.deg2rad(feats.hex_rotation_deg + 60 * k)
-                    pts.append([hc[0] + rc * np.cos(ang), hc[1] + rc * np.sin(ang)])
-                pts = (np.array(pts) * S).astype(np.int32)
-                cv2.polylines(img, [pts], True, col("hexagono_entre_faces"), 2, cv2.LINE_AA, shift=4)
-                cv2.putText(img, f"Hex {fmt(feats.hex_across_flats)}",
-                            (int(hc[0] - rc), int(hc[1] + rc) + 18),
-                            cv2.FONT_HERSHEY_SIMPLEX, 0.7, col("hexagono_entre_faces"), 2, cv2.LINE_AA)
-            elif feats.hub_circle is not None:
+        if stage != "fresa":
+            if feats.hub_points is not None:
+                for x, y in feats.hub_points[::3]:
+                    cv2.circle(img, (int(x), int(y)), 1, MAG, -1)
+            if feats.hub_circle is not None:
                 hcirc = feats.hub_circle
                 circle(hcirc, col("diametro_cubo"), 2)
                 cv2.putText(img, f"D cubo {fmt(hcirc.d)}",
                             (int(hcirc.cx - hcirc.r), int(hcirc.cy + hcirc.r) + 18),
                             cv2.FONT_HERSHEY_SIMPLEX, 0.7, col("diametro_cubo"), 2, cv2.LINE_AA)
-
-        if feats.pcd is not None:
-            circle(feats.pcd, col("diametro_primitivo", YELLOW), 1)
+            if feats.pcd is not None:
+                circle(feats.pcd, col("diametro_primitivo", YELLOW), 1)
         hole_tol = None
         if char_results and ppm > 0:
             hole_tol = next((c for c in char_results if c.key == "diametro_furos" and c.enabled), None)

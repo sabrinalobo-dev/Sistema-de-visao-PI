@@ -26,7 +26,7 @@ ALL_INPUT_LABELS = {
     "inspecao_torno": "Inspeção pós-torno",
     "inspecao_fresa": "Inspeção pós-fresa",
     "peca_removida": "Peça removida",
-    "reset_falha": "Reset falha",          # sem uso no Modbus
+    "reset_falha": "Reset falha",          # comando 4 no Modbus
 }
 ALL_OUTPUT_LABELS = {
     "pronto": "Aguardando",
@@ -51,6 +51,10 @@ def main():
     measurement = MeasurementModel({st: cal[st]["pixels_per_mm"] for st in STAGES})
     flow = InspectionFlowModel(config.section("system")["restart_after_torno_reject"])
     history = HistoryModel(config.output_dir(), config.section("system")["save_images"])
+    try:
+        history.create_result_folders()   # Aprovada/Reprovada x torno/fresa
+    except OSError as exc:
+        print(f"[HISTÓRICO] Não foi possível criar as pastas de imagens: {exc}")
 
     # 2. View
     view = MainView(STAGES, INPUT_LABELS, OUTPUT_LABELS, [text for text, _ in FLOW_STEPS])

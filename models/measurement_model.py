@@ -33,6 +33,7 @@ class CharacteristicResult:
     ok: bool
     similarity: Optional[float] = None     # % (só no modo percentual)
     mode: str = "mm"                       # "mm" (tolerância absoluta) | "%" (semelhança)
+    judged: bool = True                    # False: tolerância não usada para aprovar/reprovar
 
     def value_text(self) -> str:
         if self.value is None:
@@ -51,9 +52,10 @@ class InspectionResult:
     characteristics: List[CharacteristicResult] = field(default_factory=list)
     timestamp: datetime = field(default_factory=datetime.now)
     features: object = None
+    use_tolerance: bool = True             # False: peça só medida, sem aprovar/reprovar
 
     def failed_items(self) -> List[str]:
-        return [c.label for c in self.characteristics if c.enabled and not c.ok]
+        return [c.label for c in self.characteristics if c.enabled and c.judged and not c.ok]
 
 
 class MeasurementModel:
@@ -115,8 +117,11 @@ class MeasurementModel:
         dicionário da etapa, por exemplo ``config["tolerances"]["torno"]``.
         ``approval`` (opcional) = ``config["approval"]``: com use_percent, as
         medidas de nominal > 0 são aprovadas por SEMELHANÇA mínima (%).
+        Com ``use_tolerance[stage]`` = False a peça é apenas MEDIDA: o
+        resultado é APROVADO sempre que a peça for detectada e medida.
         """
         approval = approval or {}
+        use_tol = bool((approval.get("use_tolerance") or {}).get(stage, True))
         use_pct = bool(approval.get("use_percent", False))
         min_sim = float(approval.get("min_similarity_pct", 80.0))
         if not self.is_calibrated(stage):
@@ -157,8 +162,11 @@ class MeasurementModel:
 
             sim = self.similarity(value, nominal) if pct else None
             results.append(CharacteristicResult(key, label, unit, enabled, nominal, lower, upper,
-                                                value, ok, sim, "%" if pct else "mm"))
+                                                value, ok, sim, "%" if pct else "mm", use_tol))
 
+        if not use_tol:
+            return InspectionResult(stage, True, True, "APROVADO (somente medição, sem tolerância)",
+                                    results, features=feats, use_tolerance=False)
         approved = all(c.ok for c in results if c.enabled)
         msg = "APROVADO" if approved else "REPROVADO: " + ", ".join(
             c.label for c in results if c.enabled and not c.ok)

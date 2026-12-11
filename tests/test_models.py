@@ -9,6 +9,7 @@ import tempfile
 import unittest
 
 import cv2
+import numpy as np
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
@@ -87,7 +88,9 @@ class TestInspector(unittest.TestCase):
         perspectiva). Tem que ser medida, e de forma coerente em 2 escalas.
         """
         import numpy as np
-        mask = cv2.imread(os.path.join(ROOT, "tests", "dados", "silhueta_peca_laboratorio.png"), 0)
+        from models.image_io import imread  # cv2.imread falha com acentos no caminho
+        mask = cv2.cvtColor(imread(os.path.join(ROOT, "tests", "dados", "silhueta_peca_laboratorio.png")),
+                            cv2.COLOR_BGR2GRAY)
 
         def frame(scale):
             m = cv2.resize(mask, None, fx=scale, fy=scale, interpolation=cv2.INTER_LINEAR)
@@ -117,11 +120,12 @@ class TestInspector(unittest.TestCase):
     def test_fresa_ok_accuracy(self):
         r = self.run_case("fresa_ok")
         self.assertTrue(r.approved, r.message)
-        self.assertAlmostEqual(self.value(r, "hexagono_entre_faces"), 26.0, delta=0.05)
-        self.assertAlmostEqual(self.value(r, "diametro_primitivo"), 46.0, delta=0.05)
+        # após a fresa só os furos são inspecionados
+        self.assertEqual([c.key for c in r.characteristics],
+                         ["diametro_furo_central", "quantidade_furos", "diametro_furos"])
         self.assertEqual(self.value(r, "quantidade_furos"), 6)
-        self.assertAlmostEqual(self.value(r, "diametro_externo"), 60.0, delta=0.05)
         self.assertAlmostEqual(self.value(r, "diametro_furo_central"), 12.0, delta=0.05)
+        self.assertAlmostEqual(self.value(r, "diametro_furos"), 5.0, delta=0.05)
 
     def test_rejections(self):
         expected = {
@@ -130,11 +134,9 @@ class TestInspector(unittest.TestCase):
             "torno_nok_espessura": ["altura_flange", "altura_total"],
             "torno_nok_altura_cubo": ["altura_cubo", "altura_total"],
             "torno_nok_desalinhado": "desalinhamento_cubo",
-            "fresa_nok_excentrico": "concentricidade",
             "fresa_nok_furo": "diametro_furos",
             "fresa_nok_faltando_furo": "quantidade_furos",
-            "fresa_nok_hexagono": "hexagono_entre_faces",
-            "fresa_nok_passo": "erro_passo_angular",
+            "fresa_nok_furo_central": "diametro_furo_central",
         }
         for name, key in expected.items():
             with self.subTest(name=name):
@@ -142,6 +144,28 @@ class TestInspector(unittest.TestCase):
                 self.assertFalse(r.approved)
                 failed = [c.key for c in r.characteristics if c.enabled and not c.ok]
                 self.assertEqual(failed, key if isinstance(key, list) else [key])
+
+    def test_fresa_only_holes(self):
+        """Excentricidade e passo angular não reprovam mais a peça da fresa."""
+        for name in ("fresa_nok_excentrico", "fresa_nok_passo"):
+            with self.subTest(name=name):
+                self.assertTrue(self.run_case(name).approved)
+
+    def test_measure_only_without_tolerance(self):
+        """Tolerância desligada na etapa: só mede, resultado APROVADO."""
+        ap = {"use_tolerance": {"torno": True, "fresa": False}}
+        f = self.ins.analyze(imread(self.imgs["fresa_nok_furo"]), "superior")
+        r = self.mm.evaluate(f, "fresa", self.cfg.section("tolerances")["fresa"], ap)
+        self.assertTrue(r.approved, r.message)
+        self.assertFalse(r.use_tolerance)
+        self.assertTrue(all(not c.judged for c in r.characteristics))
+        self.assertEqual(r.failed_items(), [])
+        # a outra etapa continua usando a tolerância
+        f = self.ins.analyze(imread(self.imgs["torno_nok_cubo"]), "lateral")
+        self.assertFalse(self.mm.evaluate(f, "torno", self.cfg.section("tolerances")["torno"], ap).approved)
+        # peça não detectada continua REPROVADA
+        f = self.ins.analyze(np.full((720, 1280, 3), 35, np.uint8), "superior")
+        self.assertFalse(self.mm.evaluate(f, "fresa", self.cfg.section("tolerances")["fresa"], ap).approved)
 
     def test_percent_similarity_approval(self):
         """Modo 'semelhança mínima 80%': nominal ±20% nas medidas de nominal > 0."""
@@ -200,6 +224,83 @@ class TestInspector(unittest.TestCase):
         self.assertEqual(c.data["calibration"]["fresa"]["pixels_per_mm"], 9.5)
         self.assertEqual(c.data["calibration"]["torno"]["pixels_per_mm"], 0.0)
         self.assertIn("largura_flange", c.data["tolerances"]["torno"])
+        # tolerâncias antigas da fresa (hexágono etc.) são removidas
+        with open(path, "w") as f:
+            json.dump({"tolerances": {"fresa": {"hexagono_entre_faces": {"enabled": True, "nominal": 26,
+                                                                         "tol_inf": 0, "tol_sup": 0}}}}, f)
+        c = ConfigModel(path)
+        self.assertEqual(sorted(c.data["tolerances"]["fresa"]),
+                         ["diametro_furo_central", "diametro_furos", "quantidade_furos"])
+        self.assertEqual(c.data["approval"]["use_tolerance"], {"torno": True, "fresa": True})
+
+
+class TestAutoPlanify(unittest.TestCase):
+    """
+    Câmera INCLINADA: a flange (círculo) aparece achatada numa direção. A
+    planificação automática tem que desfazer isso e medir como na imagem reta.
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.mkdtemp()
+        cls.imgs = generate(cls.tmp, ppm=PPM)
+        cls.cfg = ConfigModel(os.path.join(cls.tmp, "cfg.json"))
+        cls.ins = FlangeInspector(cls.cfg.section("processing"))
+        cls.img = imread(cls.imgs["fresa_ok"])
+        cls.ref = cls.ins.analyze(cls.img, "superior")
+
+    def squash(self, factor, angle_deg):
+        """Encurta a imagem por ``factor`` na direção ``angle_deg`` (em volta da peça)."""
+        o = self.ref.outer
+        t = np.radians(angle_deg)
+        d = np.array([np.cos(t), np.sin(t)])
+        L = np.eye(2) + (factor - 1.0) * np.outer(d, d)
+        c = np.array([o.cx, o.cy])
+        A = np.hstack([L, (c - L @ c)[:, None]])
+        return cv2.warpAffine(self.img, A, (self.img.shape[1], self.img.shape[0]),
+                              flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+
+    def test_planifica_e_mede_como_reta(self):
+        self.assertTrue(self.ref.found, self.ref.message)
+        for factor, ang in ((0.93, 0.0), (0.95, 35.0), (0.96, 90.0), (0.94, 120.0)):
+            with self.subTest(fator=factor, angulo=ang):
+                f = self.ins.analyze(self.squash(factor, ang), "superior")
+                self.assertTrue(f.found, f.message)
+                self.assertIsNotNone(f.warp)
+                self.assertAlmostEqual(f.tilt_ratio, factor, delta=0.004)
+                self.assertAlmostEqual(f.outer.d, self.ref.outer.d, delta=0.6)
+                self.assertAlmostEqual(f.bore.d, self.ref.bore.d, delta=0.6)
+                self.assertEqual(len(f.holes), len(self.ref.holes))
+                ref_h = np.median([h.d for h in self.ref.holes])
+                self.assertAlmostEqual(np.median([h.d for h in f.holes]), ref_h, delta=0.6)
+                self.assertAlmostEqual(f.pcd.d, self.ref.pcd.d, delta=0.8)
+
+    def test_sem_planificar_a_medida_erra(self):
+        """Garante que o teste mede algo: sem planificar, o furo central sai menor."""
+        params = dict(self.cfg.section("processing"), auto_planify=False)
+        f = FlangeInspector(params).analyze(self.squash(0.93, 0.0), "superior")
+        self.assertTrue(f.found, f.message)
+        self.assertLess(f.outer.d, self.ref.outer.d - 3.0)
+
+    def test_imagem_reta_quase_nao_muda(self):
+        self.assertGreater(self.ref.tilt_ratio, 0.998)
+
+    def test_overlay_mostra_imagem_planificada(self):
+        f = self.ins.analyze(self.squash(0.93, 0.0), "superior")
+        out = FlangeInspector.draw_overlay(self.squash(0.93, 0.0), f, "fresa", PPM)
+        self.assertEqual(out.shape, self.img.shape)
+
+    def test_detecta_peca_ao_capturar_fundo(self):
+        """'Capturar fundo' recusa (pergunta) se houver peça na imagem."""
+        self.assertTrue(self.ins.part_present(self.img))
+        vazio = np.zeros_like(self.img) + np.array([150, 110, 60], np.uint8)   # mesa azul vazia
+        self.assertFalse(self.ins.part_present(vazio))
+
+    def test_mediana_mantem_planificacao(self):
+        frames = [self.ins.analyze(self.squash(0.95, 35.0), "superior") for _ in range(3)]
+        m = FlangeInspector.median_features(frames)
+        self.assertIsNotNone(m.warp)
+        self.assertAlmostEqual(m.tilt_ratio, 0.95, delta=0.004)
 
 
 class TestImageIO(unittest.TestCase):
@@ -218,6 +319,83 @@ class TestImageIO(unittest.TestCase):
         self.assertTrue(os.path.isfile(saved))
         with self.assertRaises(OSError):
             HistoryModel(base).save_image(None, "vazia")
+
+
+class TestHistoryFolders(unittest.TestCase):
+    """Imagens separadas em Aprovada/Reprovada x torno/fresa, nome numerado."""
+
+    def test_folders_and_names(self):
+        import re
+        from datetime import datetime
+        from models.history_model import HistoryModel
+        from models.measurement_model import InspectionResult
+        base = os.path.join(tempfile.mkdtemp(), "resultados")
+        h = HistoryModel(base, True)
+        h.create_result_folders()
+        for top in ("Aprovada", "Reprovada"):
+            for st in ("torno", "fresa"):
+                self.assertTrue(os.path.isdir(os.path.join(base, top, f"{top} {st}")))
+        img = np.full((40, 60, 3), 128, np.uint8)
+        ts = datetime(2026, 12, 9, 17, 50, 4)
+        p1 = h.record(InspectionResult("torno", True, True, "APROVADO", timestamp=ts), img)
+        p2 = h.record(InspectionResult("torno", True, True, "APROVADO", timestamp=ts), img)
+        p3 = h.record(InspectionResult("fresa", False, True, "REPROVADO", timestamp=ts), img)
+        self.assertEqual(p1, os.path.join(base, "Aprovada", "Aprovada torno",
+                                          "0001_aprovada_09-12-2026_17-50-04.png"))
+        self.assertTrue(os.path.basename(p2).startswith("0002_aprovada_"))
+        self.assertEqual(p3, os.path.join(base, "Reprovada", "Reprovada fresa",
+                                          "0001_reprovada_09-12-2026_17-50-04.png"))
+        for p in (p1, p2, p3):
+            self.assertTrue(os.path.isfile(p))
+        # data/hora escrita na imagem (canto superior direito); imagem original intacta
+        saved = imread(p1)
+        self.assertEqual(saved.shape, (40, 60, 3))
+        self.assertGreater(int(saved[:20].max()), 200)      # texto branco
+        self.assertLess(int(saved[:20].min()), 20)          # fundo preto
+        self.assertTrue((img == 128).all())
+        # a numeração continua depois de reiniciar o programa
+        p4 = HistoryModel(base, True).record(
+            InspectionResult("torno", True, True, "APROVADO", timestamp=ts), img)
+        self.assertTrue(os.path.basename(p4).startswith("0003_"))
+
+
+class TestRectifier(unittest.TestCase):
+    """Planificação com tabuleiro xadrez: câmera inclinada + distorção da lente."""
+
+    def test_recupera_inclinacao_e_mede_igual(self):
+        import gerar_imagens_teste as g
+        from models.rectifier import PlaneRectifier
+        circles = [(60, 60, 30.0), (140, 110, 30.0), (230, 170, 30.0)]
+        for tilt, k1 in ((0, 0.0), (25, -0.2)):
+            with self.subTest(tilt=tilt, k1=k1):
+                r, rep = PlaneRectifier.from_chessboard(
+                    g.draw_chessboard_view(tilt_deg=tilt, k1=k1), 9, 6, 20.0)
+                self.assertAlmostEqual(rep["tilt_deg"], tilt, delta=0.5)
+                self.assertLess(rep["mean_err_mm"], 0.15)
+                self.assertLess(rep["max_err_mm"], 0.35)
+                img = r.apply(g.draw_chessboard_view(tilt_deg=tilt, k1=k1, board=False,
+                                                     circles=circles))
+                m = (cv2.cvtColor(img, cv2.COLOR_BGR2GRAY) < 120).astype(np.uint8)
+                cs, _ = cv2.findContours(m, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
+                axes = [cv2.fitEllipse(c)[1] for c in cs if cv2.contourArea(c) > 200]
+                self.assertEqual(len(axes), 3)
+                for a, b in axes:      # redondo e do mesmo tamanho em todo o campo
+                    self.assertAlmostEqual(a / rep["ppm"], 30.0, delta=0.6)
+                    self.assertAlmostEqual(b / rep["ppm"], 30.0, delta=0.6)
+                    self.assertLess(abs(a - b) / rep["ppm"], 0.25)
+
+    def test_sem_tabuleiro_e_persistencia(self):
+        import gerar_imagens_teste as g
+        from models.rectifier import PlaneRectifier, RectifyError
+        with self.assertRaises(RectifyError):
+            PlaneRectifier.from_chessboard(np.full((720, 1280, 3), 200, np.uint8), 9, 6, 20.0)
+        img = g.draw_chessboard_view(tilt_deg=15)
+        r, _ = PlaneRectifier.from_chessboard(img, 9, 6, 20.0)
+        r2 = PlaneRectifier.from_dict(r.to_dict())
+        self.assertTrue(np.array_equal(r.apply(img), r2.apply(img)))
+        self.assertIsNone(PlaneRectifier.from_dict({}))
+        small = np.zeros((100, 100, 3), np.uint8)
+        self.assertIs(r.apply(small), small)     # tamanho diferente: não mexe
 
 
 class TestStabilizer(unittest.TestCase):

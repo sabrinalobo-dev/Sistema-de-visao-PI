@@ -31,7 +31,7 @@ from pyModbusTCP.server import ModbusServer
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
-from models.config_model import DEFAULT_CONFIG  # noqa: E402
+from models.config_model import DATA_ITEMS, DEFAULT_CONFIG, default_register_map  # noqa: E402
 from models.inspection_flow_model import (COMMAND_CODES, STATUS_AGUARDANDO,  # noqa: E402
                                           STATUS_APROVADO, STATUS_FALHA, STATUS_OCUPADO,
                                           STATUS_REPROVADO, STATUS_TEXT)
@@ -110,7 +110,7 @@ class AutoCycle(QThread):
                 self.log.emit(f"===== CICLO {c}/{self.cycles} =====")
                 self.step("inspecao_torno", "torno")
                 time.sleep(0.3)
-                regs = self.sim.link.read_regs(self.sim.reg_base, 1)
+                regs = self.sim.link.read_regs(self.sim.state_addr, 1)
                 if regs and regs[0] == STATE_AGUARDANDO_FRESA:
                     time.sleep(1.0)   # "fresando"
                     self.step("inspecao_fresa", "fresa")
@@ -127,7 +127,11 @@ class Simulator(QWidget):
         self.setWindowTitle(f"Simulador de CLP — modo {args.modo} ({args.host}:{args.porta})")
         self.cmd_addr = int(cfg.get("command_register", 100))
         self.status_addr = int(cfg.get("status_register", 101))
-        self.reg_base = int(cfg.get("registers_base", 0))
+        rmap = cfg.get("register_map") or default_register_map(int(cfg.get("registers_base", 0)))
+        # informação -> endereço (só as enviadas pelo PC)
+        self.data_addr = {k: int(v["address"]) for k, v in rmap.items()
+                          if k in DATA_ITEMS and v.get("enabled", True)}
+        self.state_addr = self.data_addr.get("estado", 0)
         host = args.host if args.modo == "mestre" else (args.host or "0.0.0.0")
         self.link = Link(args.modo, host, args.porta, int(cfg.get("unit_id", 1)))
         self.auto = None
@@ -198,7 +202,12 @@ class Simulator(QWidget):
                                       f"color: {STATUS_COLORS.get(st, '#888')};")
         cmd = self.link.read_regs(self.cmd_addr, 1)
         self.lbl_cmd.setText(f"comando: {cmd[0] if cmd else '—'}  (0 = recebido pelo PC)")
-        self.lbl_regs.setText(f"registers de dados: {self.link.read_regs(self.reg_base, 25)}")
+        parts = []
+        for k, a in sorted(self.data_addr.items(), key=lambda x: x[1]):
+            r = self.link.read_regs(a, 1)
+            parts.append(f"{a} {k}={r[0] if r else '—'}")
+        self.lbl_regs.setText("registers de dados: " + " | ".join(parts))
+        self.lbl_regs.setWordWrap(True)
 
     def start_auto(self):
         self.stop_auto()

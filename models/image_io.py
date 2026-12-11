@@ -8,6 +8,7 @@ decodificada em memória pelo OpenCV e o arquivo é lido/gravado pelo Python,
 que aceita qualquer caminho.
 """
 import os
+from datetime import datetime
 from typing import Optional
 
 import cv2
@@ -38,3 +39,26 @@ def imread(path: str) -> Optional[np.ndarray]:
     if data.size == 0:
         return None
     return cv2.imdecode(data, cv2.IMREAD_COLOR)
+
+
+def stamp_datetime(image: np.ndarray, ts: datetime) -> np.ndarray:
+    """
+    Devolve uma CÓPIA da imagem com a data e a hora da captura escritas no
+    canto superior direito (texto branco sobre fundo preto, legível em
+    qualquer imagem). A imagem original não é alterada.
+    """
+    img = image.copy()
+    if img.ndim == 2:
+        img = cv2.cvtColor(img, cv2.COLOR_GRAY2BGR)
+    text = f"{ts:%d/%m/%Y %H:%M:%S}"
+    h, w = img.shape[:2]
+    scale = max(0.5, min(1.2, w / 1100.0))
+    thick = max(1, int(round(scale * 2)))
+    font = cv2.FONT_HERSHEY_SIMPLEX
+    (tw, th), base = cv2.getTextSize(text, font, scale, thick)
+    pad = int(6 * scale) + 2
+    x1, y1 = max(0, w - tw - 2 * pad - 8), 8
+    x2, y2 = min(w, x1 + tw + 2 * pad), min(h, y1 + th + base + 2 * pad)
+    cv2.rectangle(img, (x1, y1), (x2, y2), (0, 0, 0), -1)
+    cv2.putText(img, text, (x1 + pad, y1 + pad + th), font, scale, (255, 255, 255), thick, cv2.LINE_AA)
+    return img

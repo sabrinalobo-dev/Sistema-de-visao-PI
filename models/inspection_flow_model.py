@@ -73,9 +73,8 @@ INPUT_TEXT = {
 OUTPUT_NAMES = ["pronto", "ocupado", "aprovado", "reprovado", "concluida", "erro"]
 
 # Sinais efetivamente trocados com o CLP e exibidos na IHM. Os demais
-# (reset_falha, concluida, erro, heartbeat) continuam no código e no
-# config.json, mas ficam SEM USO no Modbus.
-ACTIVE_INPUTS = ["inspecao_torno", "inspecao_fresa", "peca_removida"]
+# (concluida, erro, heartbeat) continuam no código, mas ficam SEM USO no Modbus.
+ACTIVE_INPUTS = ["inspecao_torno", "inspecao_fresa", "peca_removida", "reset_falha"]
 ACTIVE_OUTPUTS = ["pronto", "ocupado", "aprovado", "reprovado"]   # pronto = "Aguardando"
 
 # Troca com o CLP por 2 HOLDING REGISTERS (ver controllers/modbus_controller.py)
@@ -84,6 +83,7 @@ COMMAND_CODES = {
     1: "inspecao_torno",   # robô colocou a peça vinda do torno
     2: "inspecao_fresa",   # robô colocou a peça vinda da fresadora
     3: "peca_removida",    # robô retirou a peça
+    4: "reset_falha",      # reset do fluxo (também pelo botão "Reset falha" da IHM)
 }
 # Registrador de STATUS (PC -> CLP)
 STATUS_AGUARDANDO, STATUS_OCUPADO, STATUS_APROVADO, STATUS_REPROVADO, STATUS_FALHA = 1, 2, 3, 4, 5

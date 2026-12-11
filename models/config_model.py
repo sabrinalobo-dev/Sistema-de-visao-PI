@@ -12,6 +12,7 @@ valores padrão, sem apagar o que o usuário já configurou.
 import copy
 import json
 import os
+import sys
 
 # ---------------------------------------------------------------------------
 # Características medidas em cada etapa
@@ -30,15 +31,60 @@ CHARACTERISTICS = {
     "diametro_furo_central": ("Ø Furo central", "mm"),
     "diametro_cubo":         ("Ø Cubo", "mm"),
     "concentricidade":       ("Concentricidade", "mm"),
-    "hexagono_entre_faces":  ("Hexágono (entre faces)", "mm"),
     "quantidade_furos":      ("Quantidade de furos", "un"),
     "diametro_furos":        ("Ø Furos (pior caso)", "mm"),
-    "diametro_primitivo":    ("Ø Primitivo furos (PCD)", "mm"),
-    "erro_passo_angular":    ("Erro passo angular", "°"),
 }
 
 # Ordem fixa usada para escrever as medições nos holding registers do Modbus
+# (registradores base+10 em diante) e nas colunas do CSV de histórico.
+# Hexágono, PCD e erro de passo angular foram retirados (não são mais inspecionados).
 REGISTER_ORDER = list(CHARACTERISTICS.keys())
+
+# Medidas de cada etapa, NA ORDEM DOS BITS do holding register da etapa
+STAGE_KEYS = {
+    "torno": ["largura_flange", "altura_flange", "largura_cubo", "altura_cubo",
+              "altura_total", "desalinhamento_cubo"],
+    "fresa": ["diametro_furo_central", "quantidade_furos", "diametro_furos"],
+}
+
+# ---------------------------------------------------------------------------
+# Informações enviadas ao CLP em HOLDING REGISTERS (PC -> CLP).
+# Cada uma tem o SEU endereço, escolhido em Configurações > Holding registers.
+# chave -> (descrição, valores, endereço padrão)
+#
+# Para CADA medida há 2 registradores (última inspeção da etapa):
+#   val_<medida>: VALOR medido — mm x 100 (123,45 mm -> 12345); contagem
+#                 (quantidade de furos) como número inteiro (6).
+#   res_<medida>: SITUAÇÃO — 0 não inspecionada (desativada ou tolerância
+#                 desligada), 1 aprovada, 2 reprovada.
+# ---------------------------------------------------------------------------
+DATA_ITEMS = {
+    "estado":         ("Estado do fluxo", "1 aguard. torno · 2 insp. torno · 3 result. torno · "
+                       "4 aguard. fresa · 5 insp. fresa · 6 result. fresa · 99 falha", 0),
+    "resultado":      ("Resultado da última inspeção", "0 nenhum · 1 aprovado · 2 reprovado", 1),
+    "etapa":          ("Etapa", "0 nenhuma · 1 torno · 2 fresa", 2),
+    "cont_torno_ok":  ("Contador: aprovadas no torno", "nº de peças", 3),
+    "cont_torno_nok": ("Contador: reprovadas no torno", "nº de peças", 4),
+    "cont_fresa_ok":  ("Contador: aprovadas na fresa", "nº de peças", 5),
+    "cont_fresa_nok": ("Contador: reprovadas na fresa", "nº de peças", 6),
+}
+MEASURE_KEYS = STAGE_KEYS["torno"] + STAGE_KEYS["fresa"]
+for _i, _k in enumerate(MEASURE_KEYS):
+    _stage = "Torno" if _k in STAGE_KEYS["torno"] else "Fresa"
+    _label, _unit = CHARACTERISTICS[_k]
+    DATA_ITEMS["val_" + _k] = (f"{_stage}: {_label} — valor",
+                               "valor inteiro" if _unit == "un" else f"{_unit} × 100", 10 + _i)
+for _i, _k in enumerate(MEASURE_KEYS):
+    _stage = "Torno" if _k in STAGE_KEYS["torno"] else "Fresa"
+    DATA_ITEMS["res_" + _k] = (f"{_stage}: {CHARACTERISTICS[_k][0]} — situação",
+                               "0 não inspecionada · 1 aprovada · 2 reprovada", 20 + _i)
+DATA_REGISTERS = max(off for _, _, off in DATA_ITEMS.values()) + 1   # bloco padrão: 0..28
+
+
+def default_register_map(base: int = 0) -> dict:
+    """Endereços padrão: em sequência a partir de ``base``."""
+    return {k: {"address": int(base) + off, "enabled": True}
+            for k, (_, _, off) in DATA_ITEMS.items()}
 
 STAGES = {
     "torno": "Após Torno",
@@ -50,6 +96,10 @@ STAGE_VIEW = {
     "torno": "lateral",
     "fresa": "superior",
 }
+
+
+# Características avaliadas após a fresa: apenas os furos
+FRESA_KEYS = tuple(STAGE_KEYS["fresa"])
 
 
 def _tol(enabled, nominal, tol_inf, tol_sup):
@@ -101,6 +151,10 @@ DEFAULT_CONFIG = {
         "min_part_area_px": 20000,        # área mínima da silhueta da peça
         "min_hole_area_px": 40,           # área mínima para considerar um furo
         "min_hole_circularity": 0.65,     # 1.0 = círculo perfeito
+        # Vista superior: planifica a imagem automaticamente antes de medir —
+        # a borda externa (círculo) vista inclinada é uma elipse; a imagem é
+        # esticada até ela virar círculo. Corrige a inclinação da câmera.
+        "auto_planify": True,
         "frames_per_inspection": 15,      # mediana de N quadros por inspeção
         # Estabilização dos números do VÍDEO AO VIVO
         "live_window": 15,                # mediana móvel dos últimos N quadros
@@ -114,9 +168,19 @@ DEFAULT_CONFIG = {
     },
     # Escala separada por etapa: a vista lateral e a superior ficam a
     # distâncias diferentes da câmera.
+    # Por etapa também:
+    #  - chessboard: tabuleiro xadrez usado na PLANIFICAÇÃO (nº de CASAS e
+    #    tamanho da casa em mm);
+    #  - rectify: planificação calculada (distorção da lente + perspectiva);
+    #    vazio = sem planificação por tabuleiro;
+    #  - check: último ERRO DE MEDIÇÃO da peça-padrão (medido x real).
     "calibration": {
-        "torno": {"pixels_per_mm": 0.0, "reference_mm": 60.0, "date": ""},
-        "fresa": {"pixels_per_mm": 0.0, "reference_mm": 60.0, "date": ""},
+        "torno": {"pixels_per_mm": 0.0, "reference_mm": 60.0, "date": "",
+                  "chessboard": {"cols": 10, "rows": 7, "square_mm": 25.0},
+                  "rectify": {}, "check": {}},
+        "fresa": {"pixels_per_mm": 0.0, "reference_mm": 60.0, "date": "",
+                  "chessboard": {"cols": 10, "rows": 7, "square_mm": 25.0},
+                  "rectify": {}, "check": {}},
     },
     "modbus": {
         # simulacao | servidor (PC é escravo) | cliente (PC é mestre)
@@ -133,7 +197,10 @@ DEFAULT_CONFIG = {
         # (confirmação de recebimento). O CLP só precisa escrever o código.
         "auto_clear_inputs": True,
         "write_registers": True,
-        "registers_base": 0,      # holding registers com estado + medições (x100)
+        "registers_base": 0,      # (antigo) base do bloco; usado só para migrar o mapa abaixo
+        # Endereço de CADA informação enviada ao CLP (Configurações > Holding registers).
+        # enabled=False -> a informação não é escrita.
+        "register_map": default_register_map(0),
     },
     # Critério de aprovação por SEMELHANÇA com o valor nominal:
     # semelhança = 100% - |medido - nominal| / nominal * 100. Aprovado se
@@ -144,6 +211,9 @@ DEFAULT_CONFIG = {
     "approval": {
         "use_percent": True,
         "min_similarity_pct": 80.0,
+        # Usar as tolerâncias para APROVAR/REPROVAR a peça em cada etapa.
+        # False -> a peça só é medida (resultado sempre APROVADO se for detectada).
+        "use_tolerance": {"torno": True, "fresa": True},
     },
     "tolerances": {
         "torno": {   # vista lateral
@@ -154,15 +224,10 @@ DEFAULT_CONFIG = {
             "altura_total":          _tol(True, 18.0, -0.20, 0.20),
             "desalinhamento_cubo":   _tol(True, 0.0, 0.0, 0.30),
         },
-        "fresa": {   # vista superior
-            "diametro_externo":      _tol(True, 60.0, -0.20, 0.20),
+        "fresa": {   # vista superior: após a fresa só os FUROS são inspecionados
             "diametro_furo_central": _tol(True, 12.0, -0.10, 0.15),
-            "concentricidade":       _tol(True, 0.0, 0.0, 0.30),
-            "hexagono_entre_faces":  _tol(True, 26.0, -0.20, 0.20),
             "quantidade_furos":      _tol(True, 6, 0, 0),
             "diametro_furos":        _tol(True, 5.0, -0.10, 0.15),
-            "diametro_primitivo":    _tol(True, 46.0, -0.20, 0.20),
-            "erro_passo_angular":    _tol(True, 0.0, 0.0, 1.0),
         },
     },
     "system": {
@@ -199,12 +264,22 @@ def _migrate(loaded: dict) -> dict:
         # Mapas de coils antigos: a troca agora é por holding registers
         mb.pop("inputs", None)
         mb.pop("outputs", None)
+        # Bloco de dados contínuo (registers_base) -> endereço por informação
+        if not isinstance(mb.get("register_map"), dict):
+            mb["register_map"] = default_register_map(int(mb.get("registers_base", 0)))
+        else:
+            for k in list(mb["register_map"]):
+                if k not in DATA_ITEMS:          # informação que deixou de existir
+                    mb["register_map"].pop(k)
     tol = loaded.get("tolerances", {})
     if "torno" in tol and "largura_flange" not in tol["torno"]:
         # Etapa torno antiga (vista superior) -> passa a ser vista lateral
         tol.pop("torno")
-    if "fresa" in tol and "concentricidade" not in tol["fresa"]:
-        tol["fresa"]["concentricidade"] = _tol(True, 0.0, 0.0, 0.30)
+    if isinstance(tol.get("fresa"), dict):
+        # Após a fresa só os furos são inspecionados: remove as demais medidas
+        for key in list(tol["fresa"]):
+            if key not in FRESA_KEYS:
+                tol["fresa"].pop(key)
     return loaded
 
 
@@ -223,7 +298,11 @@ class ConfigModel:
     """Acesso centralizado à configuração (leitura/gravação em JSON)."""
 
     def __init__(self, path: str = None):
-        base_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        if getattr(sys, "frozen", False):
+            # Executável (PyInstaller): config/ e resultados/ ficam ao lado do .exe
+            base_dir = os.path.dirname(os.path.abspath(sys.executable))
+        else:
+            base_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         self.base_dir = base_dir
         self.path = path or os.path.join(base_dir, "config", "config.json")
         self.data = copy.deepcopy(DEFAULT_CONFIG)

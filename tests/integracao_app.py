@@ -103,6 +103,16 @@ swap_image(ctl, "fresa_nok_furo")
 ctl._on_simulate("inspecao_fresa")
 check("inspecionou fresa -> RESULTADO_FRESA", wait(lambda: flow.state == FlowState.RESULTADO_FRESA))
 check("fresa reprovada (furo)", flow.last_result is False)
+_regs = ctl._build_registers()
+check(f"fresa: situação furo central {_regs['res_diametro_furo_central']} (1), qtd {_regs['res_quantidade_furos']} (1), "
+      f"Ø furos {_regs['res_diametro_furos']} (2 = reprovada)",
+      (_regs["res_diametro_furo_central"], _regs["res_quantidade_furos"], _regs["res_diametro_furos"]) == (1, 1, 2))
+check(f"fresa: valores furo central {_regs['val_diametro_furo_central']} (~1200), "
+      f"qtd furos {_regs['val_quantidade_furos']} (6), Ø furos {_regs['val_diametro_furos']} (~560)",
+      1190 <= _regs["val_diametro_furo_central"] <= 1210 and _regs["val_quantidade_furos"] == 6
+      and 550 <= _regs["val_diametro_furos"] <= 570)
+check("valores do torno mantidos após a fresa (largura flange ~6000, situação 1)",
+      5990 <= _regs["val_largura_flange"] <= 6010 and _regs["res_largura_flange"] == 1)
 check("tabela mostra Ø furos NOK", any("NOK" == (view.table.item(r, 6).text() if view.table.item(r, 6) else "")
       and "Furos" in view.table.item(r, 0).text() for r in range(view.table.rowCount())))
 wait(lambda: False, 0.5)
@@ -154,9 +164,12 @@ def plc_script():
         c.write_single_register(CMD_REG, CMD["inspecao_torno"])
         wait_status(APROV)
         log.append(("CLP leu status 'aprovado' (3) no torno", True))
-        regs = c.read_holding_registers(0, 25)
+        regs = c.read_holding_registers(0, 29)
         log.append((f"registers {regs[:3]} / largura flange x100 = {regs[10]}",
                     regs[0] == 3 and regs[1] == 1 and 5990 <= regs[10] <= 6010))
+        # torno: valores em 10..15 e situação (1 = aprovada) em 20..25
+        log.append((f"situação das medidas do torno (regs 20..25) = {regs[20:26]}",
+                    regs[20:26] == [1] * 6))
         log.append(("registrador de comando zerado pelo PC (auto_clear)",
                     c.read_holding_registers(CMD_REG, 1) == [0]))
         c.write_single_register(CMD_REG, CMD["inspecao_fresa"])   # fora de sequência
@@ -207,6 +220,16 @@ db.set_holding_registers(CMD_REG, [CMD["inspecao_fresa"]])
 check("CLP viu status 'ocupado' ou resultado da fresa",
       wait(lambda: db.get_holding_registers(STS_REG, 1)[0] in (OCUP, APROV, REPROV), 5))
 check("inspeção da fresa concluída", wait(lambda: flow.state == FlowState.RESULTADO_FRESA))
+flow.fault("falha de teste")
+check("CLP recebeu status 'falha' (5)", wait(lambda: db.get_holding_registers(STS_REG, 1) == [5], 5))
+db.set_holding_registers(CMD_REG, [CMD["reset_falha"]])
+check("reset via Modbus (comando 4) -> aguardando torno",
+      wait(lambda: flow.state == FlowState.AGUARDANDO_TORNO, 5))
+check("status voltou a 'aguardando' após o reset",
+      wait(lambda: db.get_holding_registers(STS_REG, 1) == [AGUARD], 5))
+ctl.flow.fault("falha de teste 2")
+ctl.reset_fault()                                     # botão "Reset falha" da IHM
+check("reset pela IHM continua funcionando", flow.state == FlowState.AGUARDANDO_TORNO)
 plc.stop()
 check("detecta perda de comunicação", wait(lambda: "sem comunicação" in view.chip_modbus.text(), 8))
 ctl.cleanup()

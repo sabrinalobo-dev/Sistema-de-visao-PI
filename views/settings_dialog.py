@@ -12,10 +12,13 @@ from PySide6.QtGui import QCursor
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFileDialog,
     QFormLayout, QFrame, QGroupBox, QHBoxLayout, QHeaderView, QLabel, QLineEdit,
-    QPushButton, QScrollArea, QSpinBox, QTableWidget, QTableWidgetItem, QTabWidget, QVBoxLayout, QWidget,
+    QMessageBox, QPushButton, QScrollArea, QSpinBox, QTableWidget, QTableWidgetItem, QTabWidget,
+    QVBoxLayout, QWidget,
 )
 
+from models.config_model import DATA_ITEMS, default_register_map
 from models.inspection_flow_model import COMMAND_CODES, INPUT_TEXT, STATUS_TEXT
+from views.part_diagram import DIAGRAM_LETTERS, PartDiagram
 from views.widgets import APP_STYLE, MUTED
 
 
@@ -66,11 +69,13 @@ class SettingsDialog(QDialog):
         self.stages = stages
         self._w = {}            # (seção, chave) -> widget
         self._tol_tables = {}   # etapa -> (tabela, [chaves])
+        self._use_tol = {}      # etapa -> QCheckBox "usar tolerância"
 
         tabs = QTabWidget()
         tabs.addTab(self._scroll(self._tab_camera()), "Câmera")
         tabs.addTab(self._scroll(self._tab_processing()), "Processamento")
         tabs.addTab(self._scroll(self._tab_modbus()), "Modbus")
+        tabs.addTab(self._scroll(self._tab_registers()), "Holding registers")
         tabs.addTab(self._scroll(self._tab_tolerances()), "Tolerâncias")
         tabs.addTab(self._scroll(self._tab_system()), "Sistema")
 
@@ -229,26 +234,118 @@ class SettingsDialog(QDialog):
         ac = QCheckBox("Zerar o registrador de comando após ler (confirmação de recebimento)")
         ac.setChecked(bool(m["auto_clear_inputs"]))
         self._add(top, "modbus", "auto_clear_inputs", "", ac)
-        wr = QCheckBox("Escrever estado e medições em holding registers (x100)")
-        wr.setChecked(bool(m["write_registers"]))
-        self._add(top, "modbus", "write_registers", "", wr)
-        self._add(top, "modbus", "registers_base", "Endereço base dos registers de dados:",
-                  _spin(m["registers_base"], 0, 65000))
         v.addLayout(top)
-
-        addr = QGroupBox("Registradores de operação e status (holding registers, base 0)")
-        g = QFormLayout(addr)
-        self._add(g, "modbus", "command_register", "Comando (CLP → PC):",
-                  _spin(m.get("command_register", 100), 0, 65535))
-        self._add(g, "modbus", "status_register", "Status (PC → CLP):",
-                  _spin(m.get("status_register", 101), 0, 65535))
-        cmds = "  ".join(f"{c} = {INPUT_TEXT[n]}" for c, n in COMMAND_CODES.items())
-        sts = "  ".join(f"{c} = {t}" for c, t in STATUS_TEXT.items() if c)
-        g.addRow("", _help(f"Comando: 0 = nenhum  {cmds}\nStatus: {sts}\n"
-                           "Não use endereços dentro do bloco de dados (base + 0..24)."))
-        v.addWidget(addr)
+        v.addWidget(_help("Os endereços dos holding registers ficam na aba 'Holding registers'."))
         v.addStretch(1)
         return w
+
+    def _tab_registers(self):
+        """Endereço (holding register, base 0) de cada informação trocada com o CLP."""
+        m = self.cfg["modbus"]
+        rmap = m.get("register_map") or default_register_map(0)
+        w = QWidget()
+        v = QVBoxLayout(w)
+        v.addWidget(_help("Escolha o holding register (endereço base 0) de cada informação. "
+                          "Desmarque 'Enviar' para não escrever a informação. Cada endereço só pode "
+                          "ser usado uma vez. Endereços vizinhos são escritos juntos numa só mensagem."))
+        wr = QCheckBox("Escrever os dados da inspeção (estado, resultado, contadores e medidas)")
+        wr.setChecked(bool(m.get("write_registers", True)))
+        self._w[("modbus", "write_registers")] = wr
+        v.addWidget(wr)
+
+        rows = [("command_register", "Comando", "CLP → PC",
+                 "0 nenhum · " + " · ".join(f"{c} {INPUT_TEXT[n]}" for c, n in COMMAND_CODES.items()),
+                 int(m.get("command_register", 100)), None),
+                ("status_register", "Status", "PC → CLP",
+                 " · ".join(f"{c} {t}" for c, t in STATUS_TEXT.items() if c),
+                 int(m.get("status_register", 101)), None)]
+        for key, (label, values, off) in DATA_ITEMS.items():
+            e = rmap.get(key, {"address": off, "enabled": True})
+            rows.append((key, label, "PC → CLP", values, int(e.get("address", off)),
+                         bool(e.get("enabled", True))))
+
+        t = QTableWidget(len(rows), 5)
+        t.setHorizontalHeaderLabels(["Enviar", "Informação", "Direção", "Holding register", "Valores"])
+        t.verticalHeader().setVisible(False)
+        hh = t.horizontalHeader()
+        for col, width in ((0, 60), (1, 290), (2, 90), (3, 120)):
+            hh.setSectionResizeMode(col, QHeaderView.Interactive)
+            t.setColumnWidth(col, width)
+        hh.setSectionResizeMode(4, QHeaderView.Stretch)
+        t.setWordWrap(False)
+        t.setTextElideMode(Qt.ElideRight)
+        self._reg_rows = []
+        for r, (key, label, direction, values, addr, enabled) in enumerate(rows):
+            cell = QWidget()
+            cl = QHBoxLayout(cell)
+            cl.setContentsMargins(0, 0, 0, 0)
+            cl.setAlignment(Qt.AlignCenter)
+            chk = QCheckBox()
+            chk.setChecked(True if enabled is None else enabled)
+            chk.setEnabled(enabled is not None)        # comando/status: sempre usados
+            cl.addWidget(chk)
+            t.setCellWidget(r, 0, cell)
+            for c, text in ((1, label), (2, direction), (4, values)):
+                it = QTableWidgetItem(text)
+                it.setFlags(Qt.ItemIsEnabled)
+                it.setToolTip(text)
+                t.setItem(r, c, it)
+            sp = _spin(addr, 0, 65535)
+            t.setCellWidget(r, 3, sp)
+            self._reg_rows.append((key, chk, sp))
+        for r in range(t.rowCount()):
+            t.setRowHeight(r, 34)
+        t.setMinimumHeight(34 * t.rowCount() + 40)
+        v.addWidget(t)
+
+        seq = QHBoxLayout()
+        seq.addWidget(QLabel("Numerar os dados da inspeção em sequência a partir de:"))
+        self.spin_seq = _spin(0, 0, 65000)
+        seq.addWidget(self.spin_seq)
+        btn = QPushButton("Aplicar")
+        btn.clicked.connect(self._fill_sequence)
+        seq.addWidget(btn)
+        seq.addStretch(1)
+        v.addLayout(seq)
+        v.addWidget(_help("Cada medida tem 2 registradores, com a última inspeção da sua etapa:\n"
+                          "• valor: mm × 100 (ex.: 123,45 mm -> 12345); quantidade de furos como "
+                          "número inteiro (6); 0 se não foi medida.\n"
+                          "• situação: 0 = não inspecionada (desmarcada como Ativo nas Tolerâncias ou "
+                          "tolerância da etapa desligada), 1 = aprovada, 2 = reprovada."))
+        v.addStretch(1)
+        return w
+
+    def _fill_sequence(self):
+        """Dados da inspeção em endereços seguidos (comando/status não mudam)."""
+        a = self.spin_seq.value()
+        for key, _chk, sp in self._reg_rows:
+            if key in DATA_ITEMS:
+                sp.setValue(a)
+                a += 1
+
+    def _register_conflicts(self) -> list:
+        used, msgs = {}, []
+        write = self._w[("modbus", "write_registers")].isChecked()
+        for key, chk, sp in self._reg_rows:
+            if key in DATA_ITEMS and (not write or not chk.isChecked()):
+                continue
+            label = DATA_ITEMS[key][0] if key in DATA_ITEMS else (
+                "Comando" if key == "command_register" else "Status")
+            a = sp.value()
+            if a in used:
+                msgs.append(f"• {a}: '{used[a]}' e '{label}'")
+            used.setdefault(a, label)
+        return msgs
+
+    def accept(self):
+        conflicts = self._register_conflicts()
+        if conflicts:
+            QMessageBox.warning(self, "Holding registers",
+                                "O mesmo holding register foi escolhido para mais de uma "
+                                "informação:\n\n" + "\n".join(conflicts)
+                                + "\n\nCorrija na aba 'Holding registers'.")
+            return
+        super().accept()
 
     def _tab_tolerances(self):
         w = QWidget()
@@ -264,16 +361,30 @@ class SettingsDialog(QDialog):
         bl.addRow("Semelhança mínima:", self.spin_pct)
         bl.addRow(_help("Semelhança = 100% − |medido − nominal| / nominal. Com 80%, a faixa aceita é "
                         "nominal ±20% (ex.: Ø30 → 24,00 a 36,00 mm). Vale para medidas com nominal > 0; "
-                        "desalinhamento, concentricidade, erro de passo e quantidade de furos usam a "
+                        "desalinhamento e quantidade de furos usam a "
                         "tolerância da tabela abaixo. Para produção, prefira a tolerância em mm."))
         v.addWidget(box)
         v.addWidget(_help("Limites = Nominal + Tol. inferior  até  Nominal + Tol. superior "
                           "(quando a semelhança percentual estiver desligada). "
-                          "Desmarque 'Ativo' para não avaliar a característica."))
+                          "Desmarque 'Ativo' para não avaliar a característica. "
+                          "As letras do desenho correspondem às linhas da tabela."))
         inner = QTabWidget()
+        use_tol = ap.get("use_tolerance", {}) or {}
         for stage, title in self.stages.items():
             tols = self.cfg["tolerances"][stage]
-            keys = list(tols.keys())
+            letters = DIAGRAM_LETTERS.get(stage, {})
+            keys = sorted(tols.keys(), key=lambda k: letters.get(k, "~"))
+            page = QWidget()
+            pv = QVBoxLayout(page)
+            chk_use = QCheckBox("Usar as tolerâncias para APROVAR / REPROVAR a peça nesta etapa")
+            chk_use.setChecked(bool(use_tol.get(stage, True)))
+            chk_use.setStyleSheet("font-weight: 600;")
+            pv.addWidget(chk_use)
+            pv.addWidget(_help("Desmarcado: a peça é apenas MEDIDA — o resultado enviado ao CLP é "
+                               "sempre APROVADO quando a peça é detectada (a tabela de medições "
+                               "mostra 'medido' em vez de OK/NOK)."))
+            self._use_tol[stage] = chk_use
+            pv.addWidget(PartDiagram(stage))
             t = QTableWidget(len(keys), 5)
             t.setHorizontalHeaderLabels(["Ativo", "Característica", "Nominal", "Tol. inferior", "Tol. superior"])
             t.horizontalHeader().setSectionResizeMode(1, QHeaderView.Stretch)
@@ -289,7 +400,8 @@ class SettingsDialog(QDialog):
                 cl.setAlignment(Qt.AlignCenter)
                 cl.addWidget(chk)
                 t.setCellWidget(r, 0, cell)
-                item = QTableWidgetItem(f"{label} [{unit}]")
+                letter = letters.get(key)
+                item = QTableWidgetItem(f"{letter + ' — ' if letter else ''}{label} [{unit}]")
                 item.setFlags(Qt.ItemIsEnabled)
                 t.setItem(r, 1, item)
                 t.setCellWidget(r, 2, _dspin(tol["nominal"], -1000, 1000, 0.01, 3))
@@ -297,8 +409,13 @@ class SettingsDialog(QDialog):
                 t.setCellWidget(r, 4, _dspin(tol["tol_sup"], -100, 100, 0.01, 3))
                 t.setRowHeight(r, 34)
                 chk.setObjectName(f"chk_{stage}_{key}")
+            t.setMinimumHeight(34 * len(keys) + 36)
+            t.setEnabled(chk_use.isChecked())
+            chk_use.toggled.connect(t.setEnabled)
             self._tol_tables[stage] = (t, keys)
-            inner.addTab(t, title)
+            pv.addWidget(t)
+            pv.addStretch(1)
+            inner.addTab(page, title)
         v.addWidget(inner)
         return w
 
@@ -400,6 +517,13 @@ class SettingsDialog(QDialog):
         cfg.setdefault("approval", {})
         cfg["approval"]["use_percent"] = self.chk_pct.isChecked()
         cfg["approval"]["min_similarity_pct"] = self.spin_pct.value()
+        cfg["approval"]["use_tolerance"] = {st: chk.isChecked() for st, chk in self._use_tol.items()}
+        for key, chk, sp in self._reg_rows:
+            if key in DATA_ITEMS:
+                cfg["modbus"].setdefault("register_map", {})[key] = {
+                    "address": sp.value(), "enabled": chk.isChecked()}
+            else:
+                cfg["modbus"][key] = sp.value()
         for stage, (t, keys) in self._tol_tables.items():
             for r, key in enumerate(keys):
                 chk = t.cellWidget(r, 0).findChild(QCheckBox)

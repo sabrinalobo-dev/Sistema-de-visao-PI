@@ -20,8 +20,8 @@ Layout:
 """
 from datetime import datetime
 
-from PySide6.QtCore import Qt, Signal
-from PySide6.QtGui import QColor, QImage, QPixmap
+from PySide6.QtCore import QRect, QRectF, Qt, Signal
+from PySide6.QtGui import QColor, QImage, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtWidgets import (
     QAbstractItemView, QComboBox, QGridLayout, QGroupBox, QHBoxLayout, QHeaderView,
     QFrame, QInputDialog, QLabel, QLineEdit, QMainWindow, QMessageBox, QScrollArea, QStatusBar, QPlainTextEdit, QPushButton, QSizePolicy, QSplitter,
@@ -33,7 +33,14 @@ from views.widgets import (APP_STYLE, BORDER, INFO, MUTED, NOK, OK, WARN, Led,
 
 
 class VideoLabel(QLabel):
-    """QLabel que redimensiona a imagem mantendo a proporção."""
+    """
+    QLabel que redimensiona a imagem mantendo a proporção, com LUPA opcional:
+    com a lupa ligada, um círculo ampliado acompanha o mouse (rodinha = zoom).
+    A ampliação usa a imagem na resolução ORIGINAL da câmera, não a reduzida
+    da tela — dá para ver os pixels reais da borda dos furos.
+    """
+    LOUPE_RADIUS = 120              # raio do círculo da lupa na tela (px)
+    ZOOM_MIN, ZOOM_MAX = 2.0, 12.0
 
     def __init__(self, text: str):
         super().__init__(text)
@@ -41,7 +48,11 @@ class VideoLabel(QLabel):
         self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Ignored)
         self.setMinimumSize(480, 270)
         self.setStyleSheet(f"background: #0b0d10; border: 1px solid {BORDER}; color: {MUTED};")
+        self.setMouseTracking(True)
         self._pixmap = None
+        self._loupe = False
+        self._zoom = 4.0
+        self._mouse = None
 
     def set_image(self, img: QImage) -> None:
         if img is None or img.isNull():
@@ -57,6 +68,72 @@ class VideoLabel(QLabel):
         if self._pixmap is not None and self.width() > 10:
             self.setPixmap(self._pixmap.scaled(self.size(), Qt.KeepAspectRatio,
                                                Qt.SmoothTransformation))
+
+    # ---- lupa ---------------------------------------------------------
+    def set_loupe(self, on: bool) -> None:
+        self._loupe = bool(on)
+        self.setCursor(Qt.CrossCursor if on else Qt.ArrowCursor)
+        self.update()
+
+    def _image_rect(self):
+        """Retângulo (na tela) onde a imagem reduzida está desenhada."""
+        pm = self.pixmap()
+        if pm is None or pm.isNull():
+            return None
+        return QRect((self.width() - pm.width()) // 2, (self.height() - pm.height()) // 2,
+                     pm.width(), pm.height())
+
+    def mouseMoveEvent(self, e):
+        self._mouse = e.position().toPoint()
+        if self._loupe:
+            self.update()
+        super().mouseMoveEvent(e)
+
+    def leaveEvent(self, e):
+        self._mouse = None
+        self.update()
+        super().leaveEvent(e)
+
+    def wheelEvent(self, e):
+        if not self._loupe:
+            return super().wheelEvent(e)
+        step = 1.25 if e.angleDelta().y() > 0 else 1 / 1.25
+        self._zoom = min(self.ZOOM_MAX, max(self.ZOOM_MIN, self._zoom * step))
+        self.update()
+        e.accept()
+
+    def paintEvent(self, e):
+        super().paintEvent(e)
+        if not self._loupe or self._mouse is None or self._pixmap is None:
+            return
+        r = self._image_rect()
+        m = self._mouse
+        if r is None or not r.contains(m):
+            return
+        # ponto sob o mouse na imagem ORIGINAL
+        k = self._pixmap.width() / max(1, r.width())          # px originais por px da tela
+        sx, sy = (m.x() - r.x()) * k, (m.y() - r.y()) * k
+        R = self.LOUPE_RADIUS
+        half = R * k / self._zoom                              # meia-janela (px originais)
+        src = QRectF(sx - half, sy - half, 2 * half, 2 * half)
+        dst = QRectF(m.x() - R, m.y() - R, 2 * R, 2 * R)
+
+        p = QPainter(self)
+        clip = QPainterPath()
+        clip.addEllipse(dst)
+        p.setClipPath(clip)
+        p.fillRect(dst, QColor("#0b0d10"))
+        p.drawPixmap(dst, self._pixmap, src)                   # sem suavizar: pixels reais
+        p.setClipping(False)
+        p.setPen(QPen(QColor(INFO), 3))
+        p.drawEllipse(dst)
+        p.setPen(QPen(QColor(255, 220, 0, 200), 1))
+        p.drawLine(m.x() - 10, m.y(), m.x() + 10, m.y())
+        p.drawLine(m.x(), m.y() - 10, m.x(), m.y() + 10)
+        label = f"{self._zoom:.1f}x  (rodinha = zoom)"
+        p.setPen(QColor(INFO))
+        p.drawText(QRectF(m.x() - R, m.y() + R + 2, 2 * R, 20), Qt.AlignCenter, label)
+        p.end()
 
 
 class MainView(QMainWindow):
@@ -166,6 +243,12 @@ class MainView(QMainWindow):
         self.video_last = VideoLabel("Nenhuma inspeção realizada")
         self.tabs.addTab(self.video_live, "Ao vivo")
         self.tabs.addTab(self.video_last, "Última inspeção")
+        self.btn_loupe = QPushButton("🔍 Lupa")
+        self.btn_loupe.setCheckable(True)
+        self.btn_loupe.setToolTip("Amplia a imagem em volta do mouse (ao vivo e última inspeção).\n"
+                                  "Rodinha do mouse: aumenta/diminui o zoom.")
+        self.btn_loupe.toggled.connect(self._on_loupe)
+        self.tabs.setCornerWidget(self.btn_loupe, Qt.TopRightCorner)
 
         vsplit = QSplitter(Qt.Vertical)
         vsplit.addWidget(self.tabs)
@@ -264,7 +347,7 @@ class MainView(QMainWindow):
         self.g_sim = QGroupBox("Simulação do CLP (modo teste)")
         gs = QGridLayout(self.g_sim)
         gs.setVerticalSpacing(6)
-        # reset_falha não é mais sinal do CLP (use o botão "Reset falha" da barra)
+        # o reset fica no botão "Reset falha" da barra (no CLP: comando 4)
         sims = [("Peça do torno", "inspecao_torno"), ("Peça da fresa", "inspecao_fresa"),
                 ("Peça removida", "peca_removida")]
         for i, (text, name) in enumerate(sims):
@@ -402,17 +485,24 @@ class MainView(QMainWindow):
                 fmt(row["nominal"]), fmt(row["lower"]), fmt(row["upper"]),
                 row["value_text"],
                 "—" if row.get("similarity") is None else f"{row['similarity']:.1f}%",
-                ("OK" if row["ok"] else "NOK") if row["enabled"] else "desab.",
+                ("desab." if not row["enabled"] else
+                 "medido" if not row.get("judged", True) else
+                 "OK" if row["ok"] else "NOK"),
             ]
+            judged = row["enabled"] and row.get("judged", True)
             for c, text in enumerate(cells):
                 item = QTableWidgetItem(text)
                 item.setTextAlignment(Qt.AlignVCenter | (Qt.AlignLeft if c == 0 else Qt.AlignCenter))
                 if c == 6:
                     item.setForeground(QColor("#ffffff"))
-                    item.setBackground(QColor(OK if row["ok"] else NOK) if row["enabled"] else QColor("#38404b"))
+                    item.setBackground(QColor(OK if row["ok"] else NOK) if judged else QColor("#38404b"))
                 elif not row["enabled"]:
                     item.setForeground(QColor(MUTED))
                 self.table.setItem(r, c, item)
+
+    def _on_loupe(self, on: bool) -> None:
+        self.video_live.set_loupe(on)
+        self.video_last.set_loupe(on)
 
     def ask_password(self):
         """Retorna a senha digitada ou None se cancelado."""
@@ -422,6 +512,12 @@ class MainView(QMainWindow):
 
     def show_message(self, title: str, text: str, error: bool = False) -> None:
         (QMessageBox.warning if error else QMessageBox.information)(self, title, text)
+
+    def ask_yes_no(self, title: str, text: str, parent=None) -> bool:
+        """Pergunta Sim/Não (padrão: Não). Retorna True se o operador clicar Sim."""
+        ans = QMessageBox.warning(parent or self, title, text,
+                                  QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
+        return ans == QMessageBox.Yes
 
     def append_log(self, msg: str) -> None:
         self.log.appendPlainText(f"[{datetime.now():%H:%M:%S}] {msg}")
