@@ -1,4 +1,6 @@
-# Sistema-de-visao-PI
+# Software AOI PI manufatura v1.0.0
+
+**Versão 1.0.0**: inspeção óptica automática (AOI) da flange, do repositório Sistema-de-visao-PI.
 
 Sistema de visão destinado à célula de manufatura do Projeto Integrador da 9ª fase do curso de Engenharia Mecatrônica do IFSC.
 
@@ -14,6 +16,16 @@ O sistema mede uma **flange metálica** com uma webcam **Logitech C270** em duas
 
 ## 1. Instalação
 
+Há três formas de rodar o sistema:
+
+| Forma | Precisa de Python? | Quando usar |
+|---|---|---|
+| **Executável** (`SistemaVisao.exe`) | não | computador da célula, sem instalar nada (ver 1.1) |
+| **Atalho** `Iniciar Sistema de Visao.bat` | sim | abrir com dois cliques no PC de desenvolvimento |
+| `python main.py` | sim | desenvolvimento e testes |
+
+Pelo código-fonte:
+
 ```bash
 python -m venv .venv
 .venv\Scripts\activate          # Windows  (Linux: source .venv/bin/activate)
@@ -22,6 +34,31 @@ python main.py
 ```
 
 Na primeira execução é criado o arquivo `config/config.json` com os valores padrão. Tudo o que for alterado em **Configurações** e **Calibração** é salvo nele.
+
+### 1.1 Executável para outro computador
+
+```bash
+pip install pyinstaller
+python tools/gerar_executavel.py
+```
+
+O resultado fica em `dist/SistemaVisao/` (pasta fora do Git):
+
+```
+SistemaVisao/
+  SistemaVisao.exe   <- abre o programa
+  _internal/         <- Python, Qt, OpenCV e o código (obrigatório)
+  config/            <- calibração, tolerâncias, fundos e holding registers
+  docs/              <- tabuleiros para imprimir e mapa do Modbus
+  README.md
+```
+
+- Copie a **pasta inteira** para o outro computador (ex.: `C:\SistemaVisao`). O `.exe` sozinho não abre, porque depende da `_internal/`.
+- O outro computador **não precisa de Python**.
+- Na primeira execução em modo servidor, **permita o programa no firewall** (porta Modbus).
+- Confira a câmera em Configurações → Câmera e **refaça a calibração** se a montagem for diferente.
+- O `.exe` não é assinado. Com o **Controle Inteligente de Aplicativos** do Windows ligado, ele pode ser bloqueado.
+- Para atualizar, gere de novo e substitua tudo, **menos a pasta `config/`** do computador de destino, para não perder a calibração.
 
 ---
 
@@ -34,6 +71,7 @@ models/      (sem Qt — Python puro, testável isoladamente)
   flange_inspector.py        -> VISÃO vista SUPERIOR (medidas em pixels)
   side_inspector.py          -> VISÃO vista LATERAL: 2 retângulos (pixels)
   measurement_model.py       -> calibração px/mm POR ETAPA, conversão, tolerâncias
+  rectifier.py               -> planificação com tabuleiro xadrez (lente + perspectiva)
   inspection_flow_model.py   -> MÁQUINA DE ESTADOS do fluxo com o robô
   history_model.py           -> registro CSV + imagens
   stabilizer.py              -> estabiliza os números do vídeo ao vivo
@@ -41,7 +79,8 @@ models/      (sem Qt — Python puro, testável isoladamente)
 views/       (somente interface: emite sinais e exibe dados)
   main_view.py               -> IHM principal
   settings_dialog.py         -> diálogo de configurações (abas)
-  calibration_dialog.py      -> diálogo de calibração
+  calibration_dialog.py      -> diálogo de calibração (abas: fundo, planificação, escala, erro)
+  part_diagram.py            -> desenho da peça com as cotas (aba Tolerâncias)
   widgets.py                 -> LED, painel de resultado, tema
 controllers/ (liga Models e Views, gerencia hardware em threads)
   main_controller.py         -> orquestra tudo
@@ -52,6 +91,9 @@ tools/
   simulador_clp.py           -> simulador de CLP via Modbus TCP real
   gerar_imagens_teste.py     -> imagens sintéticas da flange (OK e NOK)
   diagnostico_camera.py      -> lista câmeras (índice, nome, resolução)
+  gerar_tabuleiro.py         -> tabuleiro xadrez em PNG para imprimir (A4/A3)
+  gerar_mapa_registradores.py-> imagem do mapa de holding registers (docs/)
+  gerar_executavel.py        -> gera o executável com PyInstaller (dist/)
 tests/
   test_models.py             -> testes unitários (visão + fluxo)
   integracao_app.py          -> app completa + Modbus servidor/cliente
@@ -172,7 +214,11 @@ Qualquer estado --(erro/timeout)--> FALHA --(reset)--> AGUARDANDO_TORNO
 | `servidor` | **PC = escravo**, CLP = mestre | CLP lê/escreve os registradores no PC (IP do PC, porta 502) |
 | `cliente` | **PC = mestre**, CLP = escravo | PC lê/escreve os registradores no CLP (informar IP do CLP) |
 
-**Endereços:** cada informação tem o **seu** holding register (endereço base 0), escolhido em **Configurações → Holding registers**. A aba tem uma tabela com **Enviar | Informação | Direção | Holding register | Valores**, o botão "Numerar em sequência a partir de…" e um aviso que impede salvar dois itens no mesmo endereço. Desmarque "Enviar" para não escrever uma informação. Os endereços abaixo são os **padrões**.
+**Endereços:** cada informação tem o **seu** holding register (endereço base 0), escolhido em **Configurações → Holding registers**. A aba tem uma tabela com **Enviar | Informação | Direção | Holding register | Valores**, o botão "Numerar em sequência a partir de…" e um aviso que impede salvar dois itens no mesmo endereço. Desmarque "Enviar" para não escrever uma informação. Os endereços abaixo são os **padrões**. Endereços em sequência são enviados numa única escrita.
+
+![Mapa de holding registers](docs/mapa_holding_registers.png)
+
+A imagem acima é gerada a partir do `config/config.json` atual com `python tools/gerar_mapa_registradores.py`.
 
 **Operação e status:**
 
@@ -304,7 +350,7 @@ Também:
 
 ## 7.3 Unidades: tudo em mm
 
-Todas as medidas da IHM, da imagem, do CSV e dos registers Modbus estão em **mm**. O erro de passo angular é a única exceção, em graus.
+Todas as medidas da IHM, da imagem, do CSV e dos registers Modbus estão em **mm**. A quantidade de furos é a única exceção (número inteiro).
 - **Sem calibração** não há como converter para mm. As cotas aparecem como `--- mm` e uma faixa vermelha "ETAPA NÃO CALIBRADA" aparece na imagem.
 - Ao abrir o programa, um aviso lista as etapas que faltam calibrar.
 - No diálogo de **Calibração**, a referência já vem preenchida com a **medida nominal** da peça: largura da flange na etapa torno, Ø externo na etapa fresa. Com uma peça-padrão conferida no paquímetro/micrômetro, basta clicar em *Medir referência* e depois em *Aplicar nesta etapa*.
@@ -331,18 +377,18 @@ A correção vale para inclinações pequenas, de até ~35°. Ela não corrige a
 
 ## 7.6 Planificação com tabuleiro xadrez (Calibração)
 
-Para corrigir **também a distorção da lente** e a perspectiva em **qualquer etapa** (torno ou fresa), use um **tabuleiro xadrez** impresso, colado numa placa plana. Já há dois prontos para imprimir em A4, em `docs/`: `tabuleiro_A4_10x7_casa25mm.png` (padrão) e `tabuleiro_A4_7x5_casa35mm.png` (casas maiores, para câmera mais longe). Imprima em **100% / tamanho real** e confira com régua a barra de 100 mm do rodapé. Para outros tamanhos: `python tools/gerar_tabuleiro.py --casas-h 7 --casas-v 5 --casa-mm 35 [--papel A3]`. Fica em **Calibração → 2. Planificação com tabuleiro xadrez**:
+Para corrigir **também a distorção da lente** e a perspectiva em **qualquer etapa** (torno ou fresa), use um **tabuleiro xadrez** impresso, colado numa placa plana. Já há dois prontos para imprimir em A4, em `docs/`: `tabuleiro_A4_10x7_casa25mm.png` (padrão) e `tabuleiro_A4_7x5_casa35mm.png` (casas maiores, para câmera mais longe). Imprima em **100% / tamanho real** e confira com régua a barra de 100 mm do rodapé. Para outros tamanhos: `python tools/gerar_tabuleiro.py --casas-h 7 --casas-v 5 --casa-mm 35 [--papel A3]`. Fica em **Calibração → aba 2. Planificação**:
 
 1. escolha a etapa e coloque o tabuleiro **no plano de medição** (onde fica a peça), inteiro na imagem, plano e sem reflexo;
 2. informe o número de **casas** na horizontal e na vertical e o tamanho de **uma casa** em mm (meça com paquímetro);
 3. clique em **"Calcular planificação (tabuleiro)"**. O sistema encontra os cantos, calcula a distorção radial da lente (k1, k2) e a homografia do plano, e passa a planificar **todos os quadros da etapa** (vídeo ao vivo, inspeções, calibração e o fundo de referência);
-4. **refaça a escala** (passo 3): meça a peça-padrão e aplique. Se a peça ficar **na mesma altura** do tabuleiro, dá para usar **"Usar escala do tabuleiro"**.
+4. **refaça a escala** (aba 3. Escala): meça a peça-padrão e aplique. Se a peça ficar **na mesma altura** do tabuleiro, dá para usar **"Usar escala do tabuleiro"**.
 
 "Remover planificação" volta à imagem original da câmera. A planificação fica salva em `config.json` (`calibration.<etapa>.rectify`). Código: `models/rectifier.py`.
 
 ### Erro de medição
 
-A área **Erro de medição** da Calibração mostra:
+A aba **Erro de medição** da Calibração mostra:
 
 - **Planificação**: depois de planificar, cada canto do tabuleiro é comparado com a grade ideal: **erro médio e máximo em mm**, o maior erro no **tamanho de uma casa** e o RMS do ajuste da lente (px);
 - **Peça-padrão**: ao clicar em **"Medir referência"**, a referência é medida com a **escala atual** e comparada com a medida real: **medido, erro em mm e em %** (verde até 0,5%, vermelho acima), mais a **repetibilidade** (desvio-padrão entre os quadros). Depois de aplicar uma nova escala, meça de novo para confirmar que o erro ficou perto de zero. O último resultado fica salvo em `calibration.<etapa>.check`.
@@ -371,8 +417,8 @@ Calcular ou remover a planificação apaga o erro da peça-padrão salvo, porque
 | Ver máscara | pinta de verde o que o sistema enxerga como peça, para ajustar luz e fundo |
 | ▶ Inspeção manual | inspeciona a etapa selecionada **sem** enviar nada ao CLP (ajuste/setup) |
 | Salvar imagem | salva o quadro atual em `resultados/imagens/AAAAMMDD/`: a imagem **original** (PNG, sem perda) e a imagem **com as medições** (JPG, com a data/hora escrita na imagem). Nome com data e hora: `original_09-12-2026_17-50-04.png`, `medicoes_09-12-2026_17-50-04.jpg`. Mostra uma confirmação com o caminho. |
-| Calibração | calcula px/mm de **cada etapa** com uma peça-padrão (escolha a etapa no diálogo) |
-| ⚙ Configurações | câmera, processamento, Modbus, tolerâncias, sistema (senha padrão: `1234`) |
+| Calibração | por etapa, em abas: **1. Fundo**, **2. Planificação** (tabuleiro xadrez), **3. Escala** (px/mm com peça-padrão) e **Erro de medição** |
+| ⚙ Configurações | câmera, processamento, Modbus, **holding registers**, tolerâncias, sistema (senha padrão: `1234`) |
 | Reset falha | sai do estado FALHA e volta a aguardar peça do torno |
 
 **Simulação guiada:** só o botão do **próximo sinal esperado** fica habilitado e destacado em amarelo. A barra de status no rodapé mostra o que o sistema espera e explica quando um sinal do CLP é ignorado por estar fora de ordem.
@@ -398,3 +444,18 @@ Calcular ou remover a planificação apaga o erro da peça-padrão salvo, porque
 | "Salvar imagem" não gravava | caminho com acentos (ex.: `Graduação`): o `cv2.imwrite` falha em silêncio no Windows. **Corrigido**: o sistema grava via `models/image_io.py` e confirma o caminho. |
 | Imagem de teste não abre como câmera | mesmo problema de acentos no `cv2.imread`, também **corrigido**. Vídeos (.mp4/.avi) em pasta com acento ainda podem falhar: prefira imagens ou copie o vídeo para uma pasta sem acento. |
 | Inspeções repetidas no modo servidor | o CLP escreve em nível: desative "zerar o registrador de comando" |
+
+---
+
+## 11. Histórico de versões
+
+### v1.0.0: Software AOI PI manufatura
+
+- **Fresa**: inspeciona só os furos (furo central, quantidade e Ø dos 6 furos). O cubo é tratado como círculo (o hexágono foi removido).
+- **Tolerâncias**: desenho da peça do torno e da fresa com a letra de cada cota, e opção por etapa para usar ou não as tolerâncias para aprovar/reprovar ("somente medição").
+- **Imagens de resultado** em `Aprovada/` e `Reprovada/`, separadas por etapa, com número, resultado, data e hora no nome e a data/hora escrita na imagem.
+- **Calibração em abas**, com planificação por tabuleiro xadrez (distorção da lente k1/k2 + perspectiva) e a aba **Erro de medição**.
+- **Tabuleiros para imprimir** em `docs/` e gerador `tools/gerar_tabuleiro.py`.
+- **Holding registers configuráveis**: aba própria para escolher o endereço de cada informação, com um registrador para o valor e outro para a situação (aprovada/reprovada) de cada medida. PCD, hexágono e erro de passo foram removidos.
+- **Mapa dos holding registers** em imagem (`docs/mapa_holding_registers.png`).
+- **Executável** (`tools/gerar_executavel.py`) e atalho `Iniciar Sistema de Visao.bat`.
