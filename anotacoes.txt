@@ -1,2 +1,0 @@
-talvez seja necessario um botão para salvar ou aprovar peça manualmente.
-Interessante ele reprovar e aguardar um comando da tela para aprovar 

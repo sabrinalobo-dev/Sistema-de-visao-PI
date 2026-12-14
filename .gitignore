@@ -6,3 +6,6 @@ imagens_teste/
 
 # executável gerado por tools/gerar_executavel.py
 dist/
+
+# Notas pessoais
+anotacoes.txt
