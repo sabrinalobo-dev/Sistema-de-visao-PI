@@ -1,0 +1,8 @@
+__pycache__/
+*.pyc
+resultados/
+imagens_teste/
+.vscode/
+
+# executável gerado por tools/gerar_executavel.py
+dist/
