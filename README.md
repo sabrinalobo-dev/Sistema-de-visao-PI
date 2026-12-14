@@ -48,12 +48,11 @@ Também dá para levar o arquivo num **pendrive**: copie o `.exe` do pendrive pa
 
 ## 1. Instalação
 
-Há três formas de rodar o sistema:
+Há duas formas de rodar o sistema:
 
 | Forma | Precisa de Python? | Quando usar |
 |---|---|---|
 | **Executável** (`SistemaVisao.exe`) | não | computador da célula, sem instalar nada (ver *Download e instalação*) |
-| **Atalho** `Iniciar Sistema de Visao.bat` | sim | abrir com dois cliques no PC de desenvolvimento |
 | `python main.py` | sim | desenvolvimento e testes |
 
 Pelo código-fonte:
@@ -489,4 +488,4 @@ Calcular ou remover a planificação apaga o erro da peça-padrão salvo, porque
 - **Tabuleiros para imprimir** em `docs/` e gerador `tools/gerar_tabuleiro.py`.
 - **Holding registers configuráveis**: aba própria para escolher o endereço de cada informação, com um registrador para o valor e outro para a situação (aprovada/reprovada) de cada medida. PCD, hexágono e erro de passo foram removidos.
 - **Mapa dos holding registers** em imagem (`docs/mapa_holding_registers.png`).
-- **Executável de arquivo único** (`tools/gerar_executavel.py`) e atalho `Iniciar Sistema de Visao.bat`.
+- **Executável de arquivo único** (`tools/gerar_executavel.py`).
