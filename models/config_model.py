@@ -294,6 +294,24 @@ def _deep_merge(defaults: dict, loaded: dict) -> dict:
     return result
 
 
+def _extract_bundled(base_dir: str) -> None:
+    """Executável de arquivo único: na primeira execução, copia a configuração
+    (calibração, tolerâncias, fundos) e os documentos embutidos no .exe para
+    pastas ao lado dele. Pastas que já existem não são tocadas."""
+    bundle = getattr(sys, "_MEIPASS", None)
+    if not bundle:
+        return
+    import shutil
+    for name in ("config", "docs"):
+        src = os.path.join(bundle, name)
+        dst = os.path.join(base_dir, name)
+        if os.path.isdir(src) and not os.path.exists(dst):
+            try:
+                shutil.copytree(src, dst)
+            except OSError as exc:
+                print(f"[CONFIG] Não foi possível copiar {name}/: {exc}")
+
+
 class ConfigModel:
     """Acesso centralizado à configuração (leitura/gravação em JSON)."""
 
@@ -301,6 +319,7 @@ class ConfigModel:
         if getattr(sys, "frozen", False):
             # Executável (PyInstaller): config/ e resultados/ ficam ao lado do .exe
             base_dir = os.path.dirname(os.path.abspath(sys.executable))
+            _extract_bundled(base_dir)
         else:
             base_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         self.base_dir = base_dir

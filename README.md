@@ -14,13 +14,45 @@ O sistema mede uma **flange metálica** com uma webcam **Logitech C270** em duas
 
 ---
 
+## Download e instalação (sem VS Code e sem Python)
+
+Para só **usar** o sistema na célula, não é preciso VS Code, Python nem o código: basta o arquivo `SistemaVisao.exe`.
+
+**Baixar**
+1. Abra a página de versões: **https://github.com/sabrinalobo-dev/Sistema-de-visao-PI/releases/latest**
+2. Em **Assets**, clique em **`SistemaVisao.exe`** para baixar (~105 MB).
+   - O navegador pode avisar que o arquivo "não é baixado com frequência". Clique em **⋯ → Manter → Mostrar mais → Manter mesmo assim**.
+
+**Instalar**
+1. Crie uma pasta só para o sistema, por exemplo `C:\SistemaVisao`.
+2. Mova o `SistemaVisao.exe` da pasta Downloads para ela. Não deixe o arquivo solto na área de trabalho: ele cria pastas ao lado de si.
+3. Dê dois cliques no `SistemaVisao.exe`.
+   - Se aparecer **"O Windows protegeu o computador"** (SmartScreen), clique em **Mais informações → Executar assim mesmo**. O aviso aparece porque o programa não tem assinatura digital.
+   - Se o **Controle Inteligente de Aplicativos** bloquear sem dar opção, o programa não abre nesse computador enquanto esse recurso estiver ligado (Segurança do Windows → Controle de aplicativos e do navegador).
+4. Na primeira execução (leva alguns segundos), ele cria ao lado do `.exe`:
+   - `config/`: configuração, calibração, tolerâncias e holding registers;
+   - `docs/`: tabuleiros para imprimir, mapa do Modbus e este README;
+   - `resultados/`: CSV e imagens das inspeções (Aprovada / Reprovada).
+5. Para ter um atalho: clique com o botão direito no `.exe` → **Mostrar mais opções → Enviar para → Área de trabalho (criar atalho)**.
+
+**Primeiro uso**
+- Se o Windows perguntar sobre o **firewall**, clique em **Permitir**, senão o CLP não conecta (modo servidor, porta Modbus).
+- Em **Configurações → Câmera** (senha padrão `1234`), confira se a C270 foi encontrada.
+- Se a câmera, a posição ou a luz forem diferentes das usadas aqui, refaça a **Calibração** (fundo, planificação e escala).
+
+**Atualizar para uma versão nova**: baixe o novo `SistemaVisao.exe` e substitua o antigo na mesma pasta. A pasta `config/` existente é mantida, com a calibração daquele computador.
+
+Também dá para levar o arquivo num **pendrive**: copie o `.exe` do pendrive para a pasta `C:\SistemaVisao` e siga a partir do passo 3.
+
+---
+
 ## 1. Instalação
 
 Há três formas de rodar o sistema:
 
 | Forma | Precisa de Python? | Quando usar |
 |---|---|---|
-| **Executável** (`SistemaVisao.exe`) | não | computador da célula, sem instalar nada (ver 1.1) |
+| **Executável** (`SistemaVisao.exe`) | não | computador da célula, sem instalar nada (ver *Download e instalação*) |
 | **Atalho** `Iniciar Sistema de Visao.bat` | sim | abrir com dois cliques no PC de desenvolvimento |
 | `python main.py` | sim | desenvolvimento e testes |
 
@@ -42,23 +74,22 @@ pip install pyinstaller
 python tools/gerar_executavel.py
 ```
 
-O resultado fica em `dist/SistemaVisao/` (pasta fora do Git):
+O resultado é **um único arquivo**, `dist/SistemaVisao.exe` (~105 MB, fora do Git). Ele leva dentro o Python, as bibliotecas, a configuração atual (calibração, tolerâncias, fundos) e os documentos.
 
-```
-SistemaVisao/
-  SistemaVisao.exe   <- abre o programa
-  _internal/         <- Python, Qt, OpenCV e o código (obrigatório)
-  config/            <- calibração, tolerâncias, fundos e holding registers
-  docs/              <- tabuleiros para imprimir e mapa do Modbus
-  README.md
-```
-
-- Copie a **pasta inteira** para o outro computador (ex.: `C:\SistemaVisao`). O `.exe` sozinho não abre, porque depende da `_internal/`.
-- O outro computador **não precisa de Python**.
+- Copie **só esse arquivo** para o outro computador, numa pasta própria (ex.: `C:\SistemaVisao\`). Não precisa de Python.
+- Na primeira execução, ele cria ao lado de si as pastas `config/` (configuração editável), `docs/` (tabuleiros, mapa do Modbus e README) e `resultados/`.
+- Ele leva alguns segundos a mais para abrir, porque se descompacta a cada execução. Para abrir mais rápido, use `python tools/gerar_executavel.py --pasta`, que gera a pasta `dist/SistemaVisao/` (copie a pasta inteira).
 - Na primeira execução em modo servidor, **permita o programa no firewall** (porta Modbus).
 - Confira a câmera em Configurações → Câmera e **refaça a calibração** se a montagem for diferente.
 - O `.exe` não é assinado. Com o **Controle Inteligente de Aplicativos** do Windows ligado, ele pode ser bloqueado.
-- Para atualizar, gere de novo e substitua tudo, **menos a pasta `config/`** do computador de destino, para não perder a calibração.
+- Para atualizar, substitua só o `.exe`: a pasta `config/` que já existe ao lado dele é mantida, com a calibração daquele computador.
+
+**Publicar o `.exe` para download** (quem mantém o repositório): o arquivo passa de 100 MB e não pode ir no Git. Ele é publicado como **Release** do GitHub:
+1. Gere o `.exe` com `python tools/gerar_executavel.py`.
+2. No GitHub, abra **Releases → Draft a new release**.
+3. Em **Choose a tag**, digite a versão (ex.: `v1.0.0`) e clique em **Create new tag**. Título: `Software AOI PI manufatura v1.0.0`.
+4. Arraste `dist/SistemaVisao.exe` para a área **Attach binaries** e espere o envio terminar.
+5. Clique em **Publish release**. O link `…/releases/latest` passa a apontar para ela.
 
 ---
 
@@ -458,4 +489,4 @@ Calcular ou remover a planificação apaga o erro da peça-padrão salvo, porque
 - **Tabuleiros para imprimir** em `docs/` e gerador `tools/gerar_tabuleiro.py`.
 - **Holding registers configuráveis**: aba própria para escolher o endereço de cada informação, com um registrador para o valor e outro para a situação (aprovada/reprovada) de cada medida. PCD, hexágono e erro de passo foram removidos.
 - **Mapa dos holding registers** em imagem (`docs/mapa_holding_registers.png`).
-- **Executável** (`tools/gerar_executavel.py`) e atalho `Iniciar Sistema de Visao.bat`.
+- **Executável de arquivo único** (`tools/gerar_executavel.py`) e atalho `Iniciar Sistema de Visao.bat`.
