@@ -177,10 +177,10 @@ DEFAULT_CONFIG = {
     "calibration": {
         "torno": {"pixels_per_mm": 0.0, "reference_mm": 60.0, "date": "",
                   "chessboard": {"cols": 10, "rows": 7, "square_mm": 25.0},
-                  "rectify": {}, "check": {}},
+                  "rectify": {}, "check": {}, "correction": {}},
         "fresa": {"pixels_per_mm": 0.0, "reference_mm": 60.0, "date": "",
                   "chessboard": {"cols": 10, "rows": 7, "square_mm": 25.0},
-                  "rectify": {}, "check": {}},
+                  "rectify": {}, "check": {}, "correction": {}},
     },
     "modbus": {
         # simulacao | servidor (PC é escravo) | cliente (PC é mestre)

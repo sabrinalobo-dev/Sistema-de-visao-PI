@@ -73,15 +73,24 @@ class SideFeatures:
 # ---------------------------------------------------------------------------
 # Auxiliares
 # ---------------------------------------------------------------------------
-def _subpixel_edge(profile: np.ndarray, start: int) -> Optional[float]:
+def _subpixel_edge(profile: np.ndarray, start: int, prefer: Optional[float] = None) -> Optional[float]:
     """
     Posição sub-pixel da borda (pico do |gradiente|) em um perfil 1D.
     ``start`` é a coordenada do primeiro elemento do perfil na imagem.
+    ``prefer`` (índice no perfil, ex.: a borda da máscara): entre os picos
+    FORTES (>= 50% do maior), escolhe o mais próximo dele. Numa peça metálica
+    a faixa de reflexo dentro da borda cria um 2º degrau, às vezes maior que
+    o da própria silhueta; a borda verdadeira é a que separa peça e fundo.
     """
     if profile.size < 4:
         return None
     g = np.abs(np.diff(profile.astype(np.float32)))
     i = int(np.argmax(g))
+    if prefer is not None and g[i] >= 5.0:
+        peaks = [j for j in range(1, g.size - 1)
+                 if g[j] >= 0.5 * g[i] and g[j] >= g[j - 1] and g[j] >= g[j + 1]]
+        if peaks:
+            i = min(peaks, key=lambda j: abs(j + 0.5 - prefer))
     if g[i] < 5.0 or i == 0 or i == g.size - 1:
         return None
     y0, y1, y2 = g[i - 1], g[i], g[i + 1]
@@ -319,9 +328,22 @@ class SideInspector:
         if len(seq) < 6:
             f.message = "Não foi possível separar os 2 retângulos (cubo não encontrado)"
             return f
-        # largura de referência do degrau: mediana de um trecho longo (as poucas
-        # linhas de transição junto ao ombro não a contaminam)
-        ref = float(np.median([width[k] for k in seq[:max(8, len(seq) // 3)]]))
+        # largura de referência do degrau: o PRIMEIRO trecho de largura estável
+        # a partir do ombro. A transição junto ao ombro (raio, chanfro,
+        # reflexo) muda vários pixels por linha e pode ocupar muitas linhas num
+        # cubo curto — "puxaria" uma mediana simples. Degraus seguintes (peça
+        # com 3 degraus) ficam depois e não são considerados.
+        ws = np.array([width[k] for k in seq], dtype=float)
+        min_run = max(6, len(seq) // 5)
+        ref, s = None, 0
+        for k in range(1, len(ws) + 1):
+            if k == len(ws) or abs(ws[k] - ws[s]) > max(0.04 * ws[s], 3.0):
+                if k - s >= min_run:
+                    ref = float(np.median(ws[s:k]))
+                    break
+                s = k
+        if ref is None:   # nenhum trecho estável: comportamento anterior
+            ref = float(np.median(ws[:max(8, len(ws) // 3)]))
         tol_w = max(0.06 * ref, 3.0)
         run, misses = [], 0
         for k in seq:
@@ -349,8 +371,9 @@ class SideInspector:
             for k in range(a + m, b - m + 1):
                 yy = rows[k]
                 l0, r0 = int(left[k]), int(right[k])
-                el = _subpixel_edge(g[yy, max(0, l0 - self.W):l0 + self.W], max(0, l0 - self.W))
-                er = _subpixel_edge(g[yy, r0 - self.W + 1:r0 + self.W + 1], r0 - self.W + 1)
+                sl, sr = max(0, l0 - self.W), r0 - self.W + 1
+                el = _subpixel_edge(g[yy, sl:l0 + self.W], sl, prefer=l0 - 0.5 - sl)
+                er = _subpixel_edge(g[yy, sr:r0 + self.W + 1], sr, prefer=r0 + 0.5 - sr)
                 if el is not None and er is not None:
                     xl.append(el)
                     xr.append(er)

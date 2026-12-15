@@ -26,7 +26,7 @@ from PySide6.QtCore import QThread, Signal
 from PySide6.QtGui import QImage
 
 from models.config_model import STAGE_VIEW
-from models.flange_inspector import FlangeInspector
+from models.flange_inspector import Circle, FlangeInspector
 from models.image_io import imread
 from models.stabilizer import LiveStabilizer
 
@@ -66,6 +66,7 @@ class CameraThread(QThread):
         self.rectifiers = {}          # {etapa: PlaneRectifier} (planificação por tabuleiro)
         self._bg_rect = {}            # cache: fundo já planificado por etapa
         self.ppm = {}                 # escala por etapa {"torno": px/mm, ...}
+        self.corrections = {}         # fator por medida {etapa: {chave: fator}}
         self.live_stage = "torno"
         self._running = True
         self._lock = threading.Lock()
@@ -81,6 +82,34 @@ class CameraThread(QThread):
 
     def set_ppm(self, ppm_by_stage: dict) -> None:
         self.ppm = dict(ppm_by_stage)
+
+    def set_corrections(self, corr: dict) -> None:
+        """Fator de correção por medida (escala separada por medida), por etapa."""
+        self.corrections = {k: dict(v or {}) for k, v in (corr or {}).items()}
+        self._reset_live()
+
+    # medidas da vista lateral -> atributo de SideFeatures
+    _SIDE_ATTR = {"largura_flange": "flange_w", "altura_flange": "flange_h",
+                  "largura_cubo": "hub_w", "altura_cubo": "hub_h", "altura_total": "total_h"}
+
+    def _correct(self, feats, stage: str):
+        """Aplica o fator de correção de cada medida (vista lateral)."""
+        corr = self.corrections.get(stage) or {}
+        if not corr or not getattr(feats, "found", False):
+            return feats
+        if getattr(feats, "view", "") != "lateral":
+            # vista superior: furo central e furos (o raio do círculo é corrigido)
+            fb, fh = corr.get("diametro_furo_central"), corr.get("diametro_furos")
+            if fb and feats.bore is not None:
+                feats.bore = Circle(feats.bore.cx, feats.bore.cy, feats.bore.r * float(fb))
+            if fh and feats.holes:
+                feats.holes = [Circle(h.cx, h.cy, h.r * float(fh)) for h in feats.holes]
+            return feats
+        for key, attr in self._SIDE_ATTR.items():
+            fct, val = corr.get(key), getattr(feats, attr, None)
+            if fct and val is not None:
+                setattr(feats, attr, float(val) * float(fct))
+        return feats
 
     def set_live_stage(self, stage: str) -> None:
         if stage != self.live_stage:
@@ -258,6 +287,9 @@ class CameraThread(QThread):
                 collected.append(self.inspector.analyze(fr, view, self._bg_for(st_req)))
                 if len(collected) >= n:
                     feats = FlangeInspector.median_features(collected)
+                    if not tag.startswith("calib"):
+                        # calibração mede a referência SEM correção (é ela que define a escala)
+                        feats = self._correct(feats, st_req)
                     if tag.startswith("calib"):
                         # medida da referência em CADA quadro -> repetibilidade
                         feats.calib_samples = [
@@ -275,7 +307,8 @@ class CameraThread(QThread):
             if self.live_overlay:
                 ppm = self.ppm.get(st, 0.0)
                 if current_req is None and frame_count % 2 == 0:
-                    feats = self.inspector.analyze(live, STAGE_VIEW.get(st, "superior"), self._bg_for(st))
+                    feats = self._correct(self.inspector.analyze(live, STAGE_VIEW.get(st, "superior"),
+                                                                 self._bg_for(st)), st)
                     self._live_feats = self.stabilizer.update(feats, ppm)
                 if self._live_feats is not None:
                     # a sobreposição planifica a imagem do mesmo jeito que a medição

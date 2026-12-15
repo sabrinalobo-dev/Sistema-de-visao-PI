@@ -318,7 +318,10 @@ class FlangeInspector:
         t_dist = max(float(p.get("background_min_diff", 25)), md + 6.0 * sd)
         t_dc = mc + 10.0 * sc
         tone = dc > t_dc
-        brighter = ratio > mr + 6.0 * sr
+        # "mais claro" precisa também de diferença de cor mínima: sobre fundo
+        # ESCURO, o clarão de uma peça metálica superexposta deixa o fundo em
+        # volta ~5-8% mais claro (diferença ~10 níveis) e não pode virar peça.
+        brighter = (ratio > mr + 6.0 * sr) & (dist > 0.6 * t_dist)
         # Supressão de sombra: com LUZ DE FUNDO (fundo muito claro) a peça é uma
         # silhueta escura de mesmo tom — idêntica a uma "sombra" — e não há
         # sombra a suprimir. Com luz de frente (fundo médio/escuro), suprime.
@@ -340,6 +343,16 @@ class FlangeInspector:
         # contraste p/ refinamento sub-pixel: a sombra é tratada como fundo
         contrast = dist.copy()
         contrast[shadow & (dist <= t_dist * 3)] = 0.0
+        # A borda da SILHUETA é onde a peça deixa de parecer fundo. Reflexos
+        # dentro da peça metálica (faixa cinza -> brilho saturado) criariam um
+        # degrau de contraste maior que a própria borda e puxariam o
+        # refinamento sub-pixel para dentro. Limita o contraste ao nível
+        # TÍPICO da própria peça (percentil 25 dos pixels internos): uma peça
+        # de tom uniforme não é afetada; só o brilho acima disso é cortado.
+        inner = cv2.erode(mask, k5) > 0
+        if np.count_nonzero(inner) > 50:
+            cap = max(float(np.percentile(dist[inner], 25)), t_dist * 3)
+            contrast = np.minimum(contrast, cap)
         scale = 255.0 / max(float(np.percentile(contrast[::4, ::4], 99.5)), 1.0)
         return mask, (contrast * scale).astype(np.float32)
 
@@ -483,6 +496,10 @@ class FlangeInspector:
             if area >= min_hole_area and perim > 0 and len(c) >= 5:
                 circularity = 4.0 * np.pi * area / (perim * perim)
                 circ = fit_circle_robust(c.reshape(-1, 2))
+                if circ is not None and circ.r > 0.6 * outer.r:
+                    # "furo" quase do tamanho da peça = vão entre um anel de
+                    # sombra (bolsão do suporte) e a face da peça, não um furo
+                    circ = None
                 if circ is not None:
                     circ = refine_circle_edge(contrast, circ) or circ
                     dist = np.hypot(circ.cx - outer.cx, circ.cy - outer.cy)
@@ -504,6 +521,11 @@ class FlangeInspector:
             if 0.30 * outer.r < c[1] < 0.98 * outer.r and c[2] >= min_circ
         ]
 
+        # ---- 2b. Furos PEQUENOS: o contorno pega só o miolo escuro (o borrão
+        # da lente esconde a borda). Mede pela LUZ QUE FALTA na região do furo,
+        # usando o interior do furo central como "escuro total".
+        self._small_hole_diameters(gray, feats)
+
         # ---- 3. PCD e passo angular dos furos
         if len(feats.holes) >= 3:
             centers = np.array([[h.cx, h.cy] for h in feats.holes])
@@ -522,6 +544,32 @@ class FlangeInspector:
         return feats
 
     @staticmethod
+    def _small_hole_diameters(gray: np.ndarray, feats, max_px: float = 15.0) -> None:
+        """Ø efetivo dos furos menores que ``max_px``: área equivalente pela
+        luz que falta (integral do escurecimento), robusta ao borrão."""
+        o, b = feats.outer, feats.bore
+        small = [i for i, h in enumerate(feats.holes) if h.d < max_px]
+        if o is None or b is None or b.r < 4 or not small:
+            return
+        g = gray.astype(np.float32)
+        H, W = g.shape[:2]
+        yy, xx = np.mgrid[:H, :W]
+        r2o = (xx - o.cx) ** 2 + (yy - o.cy) ** 2
+        ring = (r2o < (0.9 * o.r) ** 2) & ((xx - b.cx) ** 2 + (yy - b.cy) ** 2 > (1.5 * b.r) ** 2)
+        inside = (xx - b.cx) ** 2 + (yy - b.cy) ** 2 < (0.6 * b.r) ** 2
+        if ring.sum() < 50 or inside.sum() < 10:
+            return
+        metal, dark = float(np.median(g[ring])), float(np.median(g[inside]))
+        if metal - dark < 30:
+            return                      # contraste insuficiente: mantém o ajuste
+        for i in small:
+            h = feats.holes[i]
+            R = max(h.r, 3.0) + 4.0
+            win = (xx - h.cx) ** 2 + (yy - h.cy) ** 2 < R ** 2
+            area = float(np.clip((metal - g[win]) / (metal - dark), 0.0, 1.0).sum())
+            feats.holes[i] = Circle(h.cx, h.cy, float(np.sqrt(area / np.pi)))
+
+    @staticmethod
     def _dark_holes(gray: np.ndarray, mask: np.ndarray, outer: Circle,
                     existing: list, min_area: float) -> list:
         """Furos vistos como regiões escuras dentro do disco da peça."""
@@ -532,10 +580,12 @@ class FlangeInspector:
         metal = gray[(disk > 0) & (mask > 0)]
         if metal.size < 50:
             return []
-        thr = 0.5 * float(np.median(metal))
+        # Furos pequenos (ex.: Ø2,5 mm a ~3 px/mm = 7-8 px) ficam com o centro
+        # só ~60% mais escuro que o metal (borrão da lente): limiar em 60% e
+        # sem abertura morfológica, que apagaria o furo inteiro. O ruído é
+        # descartado pela área mínima e pela circularidade.
+        thr = 0.6 * float(np.median(metal))
         dark = ((gray < thr) & (disk > 0) & (mask > 0)).astype(np.uint8) * 255
-        dark = cv2.morphologyEx(dark, cv2.MORPH_OPEN,
-                                cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3)))
         contours, _ = cv2.findContours(dark, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
         found = []
         for c in contours:
@@ -545,6 +595,10 @@ class FlangeInspector:
                 continue
             circ = fit_circle_robust(c.reshape(-1, 2))
             if circ is None:
+                continue
+            # furo = mancha CHEIA e bem menor que a peça. Um anel/crescente de
+            # sombra (bolsão do suporte) dá um círculo grande e quase vazio.
+            if circ.r > 0.6 * outer.r or area < 0.5 * np.pi * circ.r ** 2:
                 continue
             if any(np.hypot(circ.cx - e[0].cx, circ.cy - e[0].cy) < max(circ.r, e[0].r)
                    for e in existing):
@@ -791,8 +845,9 @@ class FlangeInspector:
         if feats.bore is not None:
             b = feats.bore
             circle(b, col("diametro_furo_central"), 2)
-            cv2.putText(img, f"D furo {fmt(b.d)}", (int(b.cx + b.r) + 5, int(b.cy) + 5),
-                        cv2.FONT_HERSHEY_SIMPLEX, 0.7, col("diametro_furo_central"), 2, cv2.LINE_AA)
+            if stage != "fresa":      # na fresa as medidas vão no quadro do canto
+                cv2.putText(img, f"D furo {fmt(b.d)}", (int(b.cx + b.r) + 5, int(b.cy) + 5),
+                            cv2.FONT_HERSHEY_SIMPLEX, 0.7, col("diametro_furo_central"), 2, cv2.LINE_AA)
 
         if stage != "fresa":
             if feats.hub_points is not None:
@@ -816,5 +871,28 @@ class FlangeInspector:
                 hcol = col("diametro_furos")
             circle(h, hcol, 2)
             cv2.putText(img, str(n), (int(h.cx + h.r) + 3, int(h.cy - h.r)),
-                        cv2.FONT_HERSHEY_SIMPLEX, 0.7, YELLOW, 2, cv2.LINE_AA)
+                        cv2.FONT_HERSHEY_SIMPLEX, 0.5, YELLOW, 1, cv2.LINE_AA)
+        if stage == "fresa":
+            # Quadro de medidas no canto superior esquerdo (como na vista lateral)
+            if feats.holes and ppm > 0:
+                ds = [h.d / ppm for h in feats.holes]
+                furos = f"{min(ds):.2f} a {max(ds):.2f} mm" if len(ds) > 1 else f"{ds[0]:.2f} mm"
+            else:
+                furos = "---"
+            items = [("diametro_furo_central", "D furo central",
+                      fmt(feats.bore.d) if feats.bore is not None else "---"),
+                     ("quantidade_furos", "Furos", str(len(feats.holes))),
+                     ("diametro_furos", "D furos", furos)]
+            scale = max(0.55, min(0.9, img.shape[1] / 1600))
+            texts = [f"{name}: {val}" for _, name, val in items]
+            tw = max(cv2.getTextSize(t, cv2.FONT_HERSHEY_SIMPLEX, scale, 2)[0][0] for t in texts)
+            th = cv2.getTextSize("Ag", cv2.FONT_HERSHEY_SIMPLEX, scale, 2)[0][1]
+            pad, lh = 10, th + 12
+            top = 48 if ppm <= 0 else 10
+            box = img.copy()
+            cv2.rectangle(box, (8, top), (8 + tw + 2 * pad, top + pad + lh * len(items)), (20, 20, 20), -1)
+            img[:] = cv2.addWeighted(box, 0.75, img, 0.25, 0)
+            for i, (key, name, val) in enumerate(items):
+                cv2.putText(img, f"{name}: {val}", (8 + pad, top + pad + lh * (i + 1) - 6),
+                            cv2.FONT_HERSHEY_SIMPLEX, scale, col(key), 2, cv2.LINE_AA)
         return img

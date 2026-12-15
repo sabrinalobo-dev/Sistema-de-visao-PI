@@ -283,6 +283,8 @@ class MainController:
         self._camera_key = self._key_for(stage)
         self.camera = CameraThread(cam_cfg, self.config.section("processing"))
         self.camera.set_ppm(self.measurement.ppm)
+        self.camera.set_corrections({st: self.config.section("calibration")[st].get("correction", {})
+                                     for st in self.config.section("calibration")})
         self.camera.set_backgrounds(self._load_backgrounds())
         self.camera.set_rectifiers(self._load_rectifiers())
         self.camera.set_live_stage(stage)

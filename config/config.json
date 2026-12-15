@@ -21,15 +21,15 @@
         "shadow_suppression": "auto",
         "chroma_min_luma": 90,
         "background_files": {
-            "torno": "",
+            "torno": "config\\fundo_torno.png",
             "fresa": "config\\fundo_fresa.png"
         },
         "threshold_value": 120,
         "polarity": "auto",
         "min_part_area_px": 4000,
-        "min_hole_area_px": 20,
+        "min_hole_area_px": 8,
         "min_hole_circularity": 0.65,
-        "auto_planify": true,
+        "auto_planify": false,
         "frames_per_inspection": 15,
         "live_window": 15,
         "live_deadband_mm": 0.02,
@@ -40,28 +40,94 @@
     },
     "calibration": {
         "torno": {
-            "pixels_per_mm": 0.335,
-            "reference_mm": 380.0,
-            "date": "2026-12-09 19:43:58",
+            "pixels_per_mm": 3.33,
+            "reference_mm": 13.3,
+            "date": "2026-12-15 15:43:40",
             "chessboard": {
-                "cols": 10,
-                "rows": 7,
+                "cols": 7,
+                "rows": 5,
                 "square_mm": 24.0
             },
-            "rectify": {},
-            "check": {}
+            "rectify": {
+                "size": [
+                    640,
+                    480
+                ],
+                "K": [
+                    576.0,
+                    0.0,
+                    320.0,
+                    0.0,
+                    576.0,
+                    240.0,
+                    0.0,
+                    0.0,
+                    1.0
+                ],
+                "dist": [
+                    0.05231233430386209,
+                    0.0,
+                    0.0,
+                    0.0,
+                    0.0
+                ],
+                "H": [
+                    0.9962392476659993,
+                    -0.006310726182501732,
+                    1.0832084110021851,
+                    -0.000535686378341913,
+                    0.9850366336658218,
+                    2.3633415877205866,
+                    -2.878382994830527e-06,
+                    -2.1538979974752933e-05,
+                    0.9999999999999999
+                ],
+                "ppm": 3.8024069503571454,
+                "report": {
+                    "pattern": [
+                        6,
+                        4
+                    ],
+                    "square_mm": 24.0,
+                    "ppm": 3.80241,
+                    "rms_px": 0.7075,
+                    "mean_err_mm": 0.081,
+                    "max_err_mm": 0.182,
+                    "square_err_mm": 0.1856,
+                    "k1": 0.05231,
+                    "k2": 0.0,
+                    "tilt_deg": 0.72,
+                    "date": "2026-12-14 19:23:18"
+                }
+            },
+            "check": {
+                "ref_mm": 13.3,
+                "n": 15,
+                "std_mm": 0.0335,
+                "measured_mm": 34.906,
+                "error_mm": 21.606,
+                "error_pct": 162.451,
+                "date": "2026-12-15 15:40:38"
+            },
+            "correction": {
+                "largura_flange": 0.9409,
+                "altura_cubo": 1.0737
+            }
         },
         "fresa": {
-            "pixels_per_mm": 0.5645,
-            "reference_mm": 300.0,
-            "date": "2026-12-08 17:22:32",
+            "pixels_per_mm": 3.1309,
+            "reference_mm": 6.0,
+            "date": "2026-12-15 15:51:59",
             "chessboard": {
                 "cols": 10,
                 "rows": 7,
                 "square_mm": 25.0
             },
             "rectify": {},
-            "check": {}
+            "check": {},
+            "correction": {
+                "diametro_furos": 1.1888
+            }
         }
     },
     "modbus": {
@@ -180,8 +246,8 @@
         }
     },
     "approval": {
-        "use_percent": true,
-        "min_similarity_pct": 90.0,
+        "use_percent": false,
+        "min_similarity_pct": 80.0,
         "use_tolerance": {
             "torno": true,
             "fresa": true
@@ -191,27 +257,27 @@
         "torno": {
             "largura_flange": {
                 "enabled": true,
-                "nominal": 380.0,
-                "tol_inf": -0.5,
-                "tol_sup": 0.5
+                "nominal": 38.0,
+                "tol_inf": -1.5,
+                "tol_sup": 1.5
             },
             "altura_flange": {
                 "enabled": false,
                 "nominal": 8.0,
-                "tol_inf": -0.5,
-                "tol_sup": 0.5
+                "tol_inf": -2.5,
+                "tol_sup": 2.5
             },
             "largura_cubo": {
                 "enabled": true,
-                "nominal": 140.0,
-                "tol_inf": -2.5,
-                "tol_sup": 2.5
+                "nominal": 14.0,
+                "tol_inf": -1.5,
+                "tol_sup": 1.5
             },
             "altura_cubo": {
                 "enabled": true,
-                "nominal": 120.0,
-                "tol_inf": -2.5,
-                "tol_sup": 2.5
+                "nominal": 14.0,
+                "tol_inf": -0.5,
+                "tol_sup": 0.5
             },
             "altura_total": {
                 "enabled": false,
@@ -230,8 +296,8 @@
             "diametro_furo_central": {
                 "enabled": true,
                 "nominal": 6.0,
-                "tol_inf": -0.5,
-                "tol_sup": 0.5
+                "tol_inf": -1.5,
+                "tol_sup": 1.5
             },
             "quantidade_furos": {
                 "enabled": true,
@@ -242,8 +308,8 @@
             "diametro_furos": {
                 "enabled": true,
                 "nominal": 2.5,
-                "tol_inf": -0.5,
-                "tol_sup": 0.5
+                "tol_inf": -1.5,
+                "tol_sup": 1.5
             }
         }
     },
